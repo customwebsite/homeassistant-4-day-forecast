@@ -2,8 +2,13 @@
  * CFA Fire Danger Forecast Card — Compact
  * Optimised for narrow columns (1/3 width dashboards) with 1–2 districts.
  *
- * Install: Place in config/www/cfa-fire-forecast-card.js
- * Resource: /local/cfa-fire-forecast-card.js  (JavaScript Module)
+ * Served and registered automatically by the integration at
+ * /cfa_fire_forecast_ui/cfa-fire-forecast-card.js (JavaScript Module).
+ *
+ * Shows the 4-day fire danger outlook with Total Fire Ban flags. A Heat
+ * Health Alert or a moderate/high thunderstorm asthma forecast appears under
+ * a district only when there is one. District names link to CFA's page for
+ * the district. The footer shows feed health and when data is stale.
  *
  * Config:
  *   type: custom:cfa-fire-forecast-card
@@ -13,21 +18,32 @@
  *       name: Central
  */
 
+// Official AFDRS colours
 const RATING_COLOURS = {
-  "NO RATING":     { bg: "#ACACAC",  text: "#FFFFFF" },
+  "NO RATING":     { bg: "#ACACAC",  text: "#FFFFFF", label: "No rating" },
   "LOW-MODERATE":  { bg: "#8DC44D",  text: "#FFFFFF" },
-  "MODERATE":      { bg: "#4EA346",  text: "#FFFFFF" },
-  "HIGH":          { bg: "#F5C518",  text: "#1a1a1a" },
-  "EXTREME":       { bg: "#E55B25",  text: "#FFFFFF" },
-  "CATASTROPHIC":  { bg: "#CC2200",  text: "#FFFFFF" },
-  "UNKNOWN":       { bg: "#616161",  text: "#FFFFFF" },
+  "MODERATE":      { bg: "#64BF30",  text: "#FFFFFF" },
+  "HIGH":          { bg: "#FFE000",  text: "#1E1E20" },
+  "EXTREME":       { bg: "#F78100",  text: "#FFFFFF" },
+  "CATASTROPHIC":  { bg: "#AD0909",  text: "#FFFFFF" },
+  "UNKNOWN":       { bg: "#616161",  text: "#FFFFFF", label: "\u2013" },
 };
 
 const FEED_STATUS_META = {
   "ok":       { colour: "#4EA346", label: "Feed OK" },
   "degraded": { colour: "#F5A623", label: "Feed degraded \u2014 using fallback" },
+  "stale":    { colour: "#F78100", label: "Updates failing \u2014 showing last good data" },
   "failed":   { colour: "#CC2200", label: "Feed unavailable" },
 };
+const FEED_STATUS_RANK = { ok: 0, degraded: 1, stale: 2, failed: 3 };
+
+const CFA_FDR_URL = "https://www.cfa.vic.gov.au/warnings-and-restrictions/fire-bans-ratings-and-restrictions/total-fire-bans-fire-danger-ratings";
+
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, function(c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
 
 const DAY_KEYS = ["today", "tomorrow", "day_3", "day_4"];
 
@@ -43,7 +59,8 @@ function shortDay(dateLabel, index) {
 function shortDate(dateLabel) {
   if (!dateLabel) return "";
   try {
-    const d = new Date(dateLabel);
+    // ISO dates ("2026-12-09") are read as local noon so the day can't shift
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(dateLabel) ? new Date(dateLabel + "T12:00:00") : new Date(dateLabel);
     if (isNaN(d.getTime())) return "";
     return d.toLocaleDateString("en-AU", { day: "numeric", month: "short" });
   } catch (_) { return ""; }
@@ -77,14 +94,36 @@ class CfaFireForecastCard extends HTMLElement {
     if (!this._hass) return null;
     const safe = slug.replace(/-/g, "_");
     const pfx = "sensor.cfa_" + safe + "_fire_district_";
+    const bpfx = "binary_sensor.cfa_" + safe + "_fire_district_";
     const e = {};
     for (const key of DAY_KEYS) {
       e[key] = {
         rating: this._hass.states[pfx + "fire_danger_rating_" + key],
         tfb:    this._hass.states[pfx + "total_fire_ban_" + key],
+        tfbBin: this._hass.states[bpfx + "total_fire_ban_" + key],
       };
     }
+    e.heat = this._hass.states[pfx + "heat_health_alert"];
+    e.asthma = this._hass.states[pfx + "thunderstorm_asthma_risk"];
     return e;
+  }
+
+  _districtUrl(slug, ents) {
+    var s = ents && ents.today && ents.today.rating;
+    return (s && s.attributes && s.attributes.district_url) || (CFA_FDR_URL + "/" + slug + "-fire-district");
+  }
+
+  _healthChips(ents) {
+    var h = "";
+    var heat = ents && ents.heat;
+    if (heat && heat.state && !["none", "unknown", "unavailable"].includes(heat.state)) {
+      h += '<span class="chip heat" title="Heat Health Alert for this district today">\uD83C\uDF21\uFE0F ' + esc(heat.state) + '</span>';
+    }
+    var asthma = ents && ents.asthma;
+    if (asthma && asthma.attributes && asthma.attributes.elevated) {
+      h += '<span class="chip asthma" title="Epidemic thunderstorm asthma forecast for today">Thunderstorm asthma: ' + esc(asthma.state) + '</span>';
+    }
+    return h;
   }
 
   _getFeedStatus(slug) {
@@ -100,8 +139,7 @@ class CfaFireForecastCard extends HTMLElement {
     for (var i = 0; i < this._config.districts.length; i++) {
       var s = this._getFeedStatus(this._config.districts[i].slug);
       var state = s ? s.state : "failed";
-      if (state === "failed") return "failed";
-      if (state === "degraded") worst = "degraded";
+      if ((FEED_STATUS_RANK[state] || 0) > FEED_STATUS_RANK[worst]) worst = state;
     }
     return worst;
   }
@@ -110,10 +148,15 @@ class CfaFireForecastCard extends HTMLElement {
     if (!this._config.districts || !this._hass) return [];
     const ents = this._getEntities(this._config.districts[0].slug);
     if (!ents) return [];
-    return DAY_KEYS.map(function(key, i) {
+    // Only the days that have sensors (forecast days option may be < 4)
+    var keys = DAY_KEYS.filter(function(key) { return ents[key] && ents[key].rating; });
+    if (!keys.length) keys = DAY_KEYS;
+    return keys.map(function(key) {
+      var i = DAY_KEYS.indexOf(key);
       var s = ents[key] && ents[key].rating;
       var dateLabel = (s && s.attributes && s.attributes.date) || "";
-      return { label: shortDay(dateLabel, i), date: shortDate(dateLabel), isToday: i === 0 };
+      var iso = (s && s.attributes && s.attributes.forecast_date) || dateLabel;
+      return { key: key, label: shortDay(dateLabel, i), date: shortDate(iso), isToday: i === 0 };
     });
   }
 
@@ -128,7 +171,11 @@ class CfaFireForecastCard extends HTMLElement {
 
     var h = '<style>' + this._css(single) + '</style><ha-card>';
 
-    if (showTitle) h += '<div class="title">' + title + '</div>';
+    if (showTitle) {
+      h += single
+        ? '<a class="title" href="' + esc(this._districtUrl(this._config.districts[0].slug, this._getEntities(this._config.districts[0].slug))) + '" target="_blank" rel="noopener" title="CFA fire danger ratings for this district">' + esc(title) + '</a>'
+        : '<div class="title">' + esc(title) + '</div>';
+    }
 
     h += '<div class="wrap"><table><thead><tr>';
     if (!single) h += '<th class="dh">District</th>';
@@ -146,27 +193,46 @@ class CfaFireForecastCard extends HTMLElement {
       var ents = this._getEntities(dist.slug);
       var name = dist.name || dist.slug.replace(/-/g, " ").replace(/\b\w/g, function(c) { return c.toUpperCase(); });
       h += '<tr>';
-      if (!single) h += '<td class="dn">' + name + '</td>';
-      for (var k = 0; k < DAY_KEYS.length; k++) {
-        var key = DAY_KEYS[k];
-        var rating = (ents && ents[key] && ents[key].rating && ents[key].rating.state) || "UNKNOWN";
-        var tfb = ents && ents[key] && ents[key].tfb && ents[key].tfb.state === "Yes";
-        var c = RATING_COLOURS[rating] || RATING_COLOURS["UNKNOWN"];
+      if (!single) {
+        h += '<td class="dn"><a href="' + esc(this._districtUrl(dist.slug, ents)) + '" target="_blank" rel="noopener" title="CFA fire danger ratings for ' + esc(name) + '">' + esc(name) + '</a></td>';
+      }
+      for (var k = 0; k < headers.length; k++) {
+        var key = headers[k].key;
+        var st = ents && ents[key] && ents[key].rating;
+        var rating = (st && st.state) || "UNKNOWN";
+        if (!RATING_COLOURS[rating]) rating = "UNKNOWN";
+        var tfb = !!(ents && ents[key] && ((ents[key].tfb && ents[key].tfb.state === "Yes") || (ents[key].tfbBin && ents[key].tfbBin.state === "on")));
+        var c = RATING_COLOURS[rating];
         h += '<td class="rc">'
-          + '<div class="pill" style="background:' + c.bg + ';color:' + c.text + '">' + rating + '</div>'
+          + '<div class="pill" style="background:' + c.bg + ';color:' + c.text + '">' + esc(c.label || rating) + '</div>'
           + (tfb ? '<div class="tfb">\uD83D\uDD25 TFB</div>' : '')
           + '</td>';
       }
       h += '</tr>';
+      var chips = this._healthChips(ents);
+      if (chips) {
+        h += '<tr class="hr"><td colspan="' + (headers.length + (single ? 0 : 1)) + '">' + chips + '</td></tr>';
+      }
     }
 
     h += '</tbody></table></div>';
 
+    // Last good data time when updates are failing
+    var staleNote = "";
+    if (feedStatus === "stale") {
+      var fs = this._getFeedStatus(this._config.districts[0].slug);
+      var last = fs && fs.attributes && fs.attributes.last_successful_update;
+      if (last) {
+        var t = new Date(last);
+        if (!isNaN(t.getTime())) staleNote = ' (data from ' + t.toLocaleString("en-AU", { weekday: "short", hour: "2-digit", minute: "2-digit" }) + ')';
+      }
+    }
+
     // Footer with feed status indicator
     h += '<div class="ft">'
       + '<span class="fs-dot" style="background:' + fsMeta.colour + '" title="' + fsMeta.label + '"></span>'
-      + (feedStatus !== "ok" ? '<span class="fs-label">' + fsMeta.label + '</span> \u00b7 ' : '')
-      + 'Data from <a href="https://www.cfa.vic.gov.au/warnings-restrictions/total-fire-bans-and-ratings" target="_blank" rel="noopener">CFA Victoria</a>'
+      + (feedStatus !== "ok" ? '<span class="fs-label">' + fsMeta.label + esc(staleNote) + '</span> \u00b7 ' : '')
+      + 'Data from <a href="' + CFA_FDR_URL + '" target="_blank" rel="noopener">CFA Victoria</a>'
       + '</div>';
 
     h += '</ha-card>';
@@ -192,6 +258,8 @@ class CfaFireForecastCard extends HTMLElement {
         font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;\
       }\
       .title {\
+        display: block;\
+        text-decoration: none;\
         background: var(--navy-dk);\
         color: #fff;\
         font-size: 12px;\
@@ -245,6 +313,19 @@ class CfaFireForecastCard extends HTMLElement {
         color: var(--navy-dk);\
         white-space: nowrap;\
       }\
+      .dn a { color: inherit; text-decoration: none; }\
+      .dn a:hover { text-decoration: underline; }\
+      tr.hr td { padding: 0 6px 6px; text-align: left; }\
+      .chip {\
+        display: inline-block;\
+        margin: 2px 4px 0 0;\
+        padding: 2px 6px;\
+        border-radius: 4px;\
+        font-size: 10px;\
+        font-weight: 600;\
+      }\
+      .chip.heat { background: rgba(229,57,53,.15); color: #B71C1C; }\
+      .chip.asthma { background: rgba(171,71,188,.18); color: #6A1B9A; }\
       .rc {\
         padding: ' + (single ? '10px 4px' : '8px 3px') + ';\
         text-align: center;\
@@ -323,12 +404,12 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "cfa-fire-forecast-card",
   name: "CFA Fire Danger Forecast",
-  description: "Compact CFA fire danger ratings table with flashing Total Fire Ban indicators.",
+  description: "Compact CFA fire danger ratings table with Total Fire Ban, heat health and thunderstorm asthma alerts.",
   preview: true,
 });
 
 console.info(
-  "%c CFA-FIRE-FORECAST %c v1.2.0 ",
+  "%c CFA-FIRE-FORECAST %c v1.3.0 ",
   "color:#FFF;background:#002855;padding:2px 5px;border-radius:3px 0 0 3px;font-weight:bold",
   "color:#002855;background:#F5A623;padding:2px 5px;border-radius:0 3px 3px 0;font-weight:bold"
 );
