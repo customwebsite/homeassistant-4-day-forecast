@@ -37,6 +37,9 @@ CFA_COMBINED_RSS_URL = (
 )
 
 # Per-district CFA RSS feed URL template (kept as fallback)
+# Per-district feed names have no hyphens (e.g. westandsouthgippsland); the
+# hyphenated slugs return 404 for six of the nine districts.
+# Feed names drop the hyphens (westandsouthgippsland); coordinator strips them.
 CFA_RSS_URL = "https://www.cfa.vic.gov.au/cfa/rssfeed/{slug}-firedistrict_rss.xml"
 
 # VicEmergency public GeoJSON feed. Its properties.conditions block carries

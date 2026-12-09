@@ -214,7 +214,7 @@ class CfaFireForecastCoordinator(DataUpdateCoordinator[dict[str, DistrictData]])
         self, session: aiohttp.ClientSession, slugs: set[str]
     ) -> tuple[dict[str, Any], list[str]]:
         async def one(slug: str) -> dict[str, Any]:
-            raw = await _get(session, CFA_RSS_URL.format(slug=slug))
+            raw = await _get(session, CFA_RSS_URL.format(slug=slug.replace("-", "")))
             try:
                 return parse_cfa_district(raw, slug)
             except (ValueError, SyntaxError) as err:
