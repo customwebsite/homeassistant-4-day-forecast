@@ -3,80 +3,88 @@
 [![HACS Compatible](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A Home Assistant custom integration that provides real-time **fire danger ratings** and **Total Fire Ban** status for all CFA (Country Fire Authority) fire districts across Victoria, Australia.
+A Home Assistant custom integration that provides real-time **fire danger ratings** and **Total Fire Ban** status for all CFA (Country Fire Authority) fire districts across Victoria, Australia, plus **Heat Health Alerts** and **epidemic thunderstorm asthma** forecasts for the same districts.
 
-Data is sourced from the official [CFA RSS feeds](https://www.cfa.vic.gov.au/rss-feeds), using the AFDRS (Australian Fire Danger Rating System) colour standard.
+Fire danger data is sourced from the official [CFA RSS feeds](https://www.cfa.vic.gov.au/rss-feeds), with the [VicEmergency](https://emergency.vic.gov.au/respond/) public feed as a fallback and as the source of heat health and thunderstorm asthma information. Colours follow the AFDRS (Australian Fire Danger Rating System) standard.
 
 ---
 
 ## Features
 
-- **4-day fire danger forecast** — Today, Tomorrow, Day 3, Day 4 (configurable 1–4 days)
-- **Total Fire Ban detection** — district-specific with statewide declaration support
-- **All 9 CFA fire districts** supported
-- **Max Severity sensor** — highest rating across all forecast days (great for automations)
-- **Feed Status diagnostic sensor** — monitors CFA data feed health
-- **Combined feed with fallback** — single HTTP request for all districts, automatic fallback to individual feeds on failure
-- **AFDRS-compliant colours** — Moderate=green, High=yellow, Extreme=orange, Catastrophic=red
+- **4-day fire danger forecast** — Today, Tomorrow, Day 3, Day 4 (configurable 1–4 days). Days are matched by date, so after midnight "Today" really is today even if an update was missed
+- **Total Fire Ban detection** — read from the per-district YES/NO line in the CFA feed, falling back to the declaration text; statewide bans supported, and "Central" is never confused with "North Central"
+- **Binary sensors to automate on** — Total Fire Ban today/tomorrow and Elevated (Extreme or Catastrophic) fire danger today/tomorrow
+- **Heat Health Alert and thunderstorm asthma sensors** — state `none` on ordinary days
+- **District auto-detection** — the setup form pre-selects the fire weather district nearest your Home Assistant home location
+- **All 9 CFA fire districts** supported, each linked to its CFA district page
+- **Max Severity sensor** — highest rating across all forecast days
+- **Feed Status diagnostic sensor** — `ok` / `degraded` / `stale` / `failed`
+- **Three-tier feed fallback** — CFA combined feed → VicEmergency feed → CFA per-district feeds
+- **Keeps last good data** — a missed update (e.g. a busy network link) does not make entities unavailable; staleness is shown in attributes and the Feed Status sensor
+- **AFDRS-compliant colours** — Moderate=green, High=yellow, Extreme=orange, Catastrophic=dark red
 - **Rating-specific icons** — visual differentiation per severity level
-- **Lovelace card auto-registration** — card works immediately after install, no manual resource URL needed
+- **Lovelace card auto-registration** — card works immediately after install, no manual resource URL needed (the resource URL carries the version, so browsers pick up a new card after an upgrade)
 - **Stale entity cleanup** — orphaned entities removed automatically on config changes
 - **UI-based configuration** via Config Flow (no YAML required)
 - **Configurable update interval** (default: 30 minutes)
 
-## Sensors Created
+## Entities Created
 
-For each configured district, the integration creates **10 sensors**:
+For each configured district (device "CFA *District* Fire District"):
 
-| Sensor | Example Entity ID | State |
+| Entity | Example Entity ID | State |
 |---|---|---|
 | Fire Danger Rating Today | `sensor.cfa_central_fire_district_fire_danger_rating_today` | `MODERATE` |
 | Fire Danger Rating Tomorrow | `sensor.cfa_central_fire_district_fire_danger_rating_tomorrow` | `HIGH` |
 | Fire Danger Rating Day 3 | `sensor.cfa_central_fire_district_fire_danger_rating_day_3` | `EXTREME` |
 | Fire Danger Rating Day 4 | `sensor.cfa_central_fire_district_fire_danger_rating_day_4` | `NO RATING` |
-| Total Fire Ban Today | `sensor.cfa_central_fire_district_total_fire_ban_today` | `Yes` / `No` |
-| Total Fire Ban Tomorrow | `sensor.cfa_central_fire_district_total_fire_ban_tomorrow` | `Yes` / `No` |
-| Total Fire Ban Day 3 | `sensor.cfa_central_fire_district_total_fire_ban_day_3` | `Yes` / `No` |
-| Total Fire Ban Day 4 | `sensor.cfa_central_fire_district_total_fire_ban_day_4` | `Yes` / `No` |
+| Total Fire Ban Today … Day 4 | `sensor.cfa_central_fire_district_total_fire_ban_today` | `Yes` / `No` |
 | Max Fire Danger Rating | `sensor.cfa_central_fire_district_max_fire_danger_rating` | `EXTREME` |
-| Feed Status | `sensor.cfa_central_fire_district_feed_status` | `ok` / `degraded` / `failed` |
+| Heat Health Alert | `sensor.cfa_central_fire_district_heat_health_alert` | `none` or the alert text |
+| Thunderstorm Asthma Risk | `sensor.cfa_central_fire_district_thunderstorm_asthma_risk` | `none` / `minor` / `low` / `moderate` / `high` |
+| Feed Status (diagnostic) | `sensor.cfa_central_fire_district_feed_status` | `ok` / `degraded` / `stale` / `failed` |
+| Total Fire Ban Today | `binary_sensor.cfa_central_fire_district_total_fire_ban_today` | `on` / `off` |
+| Total Fire Ban Tomorrow | `binary_sensor.cfa_central_fire_district_total_fire_ban_tomorrow` | `on` / `off` |
+| Elevated Fire Danger Today | `binary_sensor.cfa_central_fire_district_elevated_fire_danger_today` | `on` (Extreme/Catastrophic) / `off` |
+| Elevated Fire Danger Tomorrow | `binary_sensor.cfa_central_fire_district_elevated_fire_danger_tomorrow` | `on` / `off` |
 
-The number of rating and TFB sensors depends on the **Forecast days** setting (1–4, default 4).
+The number of rating and Total Fire Ban sensors depends on the **Forecast days** setting (1–4, default 4). The binary sensors (device class *safety*: `on` means unsafe) always cover today and tomorrow. A day the feed has no forecast for shows as `unknown`.
 
-### Sensor Attributes
+Entity IDs are derived from names, so yours may differ if you renamed the device; check **Settings → Devices & Services → CFA Fire Danger Forecast**.
 
-**Fire Danger Rating sensors** include:
-- `date` — Forecast date label (e.g. "Wednesday, 12 February 2026")
-- `severity` — Numeric severity (0–5)
-- `colour` — AFDRS hex colour for the rating
-- `total_fire_ban` — Boolean TFB status for the same day
-- `forecast_issued_at` — BoM forecast issue timestamp
-- `feed_published` — RSS feed publication time
+### Attributes
 
-**Max Severity sensor** includes:
-- `severity` — Numeric severity of the worst day
-- `colour` — Hex colour for the worst rating
-- `any_total_fire_ban` — True if any day has a TFB
-- `worst_day` — Date label of the worst day
-- `forecast_days` — Number of forecast days available
-- `feed_source` — `combined` or `individual` (which feed strategy was used)
+**Fire Danger Rating sensors**: `date` (e.g. "Wednesday, 09 December 2026"), `forecast_date` (ISO date), `severity` (0–5), `colour` (AFDRS hex colour), `total_fire_ban`, `elevated`, `forecast_issued_at` (BoM issue time), `feed_published`, `feed_source` (`combined` / `vicemergency` / `individual`), `district_url` (CFA page for the district), and the staleness attributes below.
 
-**Feed Status sensor** (diagnostic) includes:
-- `feed_source` — `combined` or `individual`
-- `combined_failures` — Consecutive combined-feed failure count
-- `fallback_active` — True when in sustained fallback mode (3+ consecutive combined failures)
-- `failed_districts` — List of district slugs that failed (if any)
-- `last_error` — Error message from the most recent failure
-- `last_successful_update` — ISO timestamp of the last successful data fetch
+**Total Fire Ban / Elevated Fire Danger binary sensors**: `district`, `date`, `forecast_date`, `fire_danger_rating`, `total_fire_ban`, `district_url`, staleness attributes.
+
+**Max Fire Danger Rating**: `severity`, `colour`, `any_total_fire_ban`, `any_elevated`, `worst_day`, `worst_date`, `forecast_days`, `feed_source`, `district_url`, staleness attributes.
+
+**Heat Health Alert**: `declared` (true/false), `forecast` (list of `{date, heat}` for the coming days), `vicemergency_updated`, `stale`, `last_successful_update`.
+
+**Thunderstorm Asthma Risk**: `elevated` (true for moderate or high), `forecast` (list of `{date, asthma}`; the forecast covers about 3 days), `vicemergency_updated`, `stale`, `last_successful_update`.
+
+**Feed Status**: `feed_source`, `combined_failures`, `fallback_active`, `consecutive_failures`, `failed_districts`, `last_error`, `vicemergency_error`, `vicemergency_updated`, `vicemergency_feed_stale`, `feed_published`, `stale_after_minutes`, staleness attributes.
+
+**Staleness attributes** (on most entities): `stale` (true when the last successful update is older than twice the update interval, at least 60 minutes), `data_age_minutes`, `last_successful_update` (ISO time).
 
 ## Feed Resilience
 
-The integration uses a two-tier fetching strategy:
+Fire danger ratings and Total Fire Bans are fetched in this order:
 
-1. **Primary**: Combined RSS feed — a single HTTP request returns data for all 9 districts
-2. **Fallback**: Individual per-district RSS feeds — one request per district, fetched concurrently
+1. **CFA combined RSS feed** — one request returns all 9 districts
+2. **VicEmergency feed** — fetched on every update anyway (it carries the heat health and thunderstorm asthma data) and hosted separately from CFA, so it is used if the CFA combined feed fails
+3. **CFA per-district RSS feeds** — one request per configured district, fetched concurrently
 
-If the combined feed fails, the integration automatically falls back to individual feeds. After 3 consecutive combined-feed failures, it enters sustained fallback mode (skipping the combined feed timeout) and periodically retries to auto-recover. Individual feed failures are isolated — if one district's feed is down, the others continue updating.
+After 3 consecutive combined-feed failures the combined feed is only retried every 10th update (saving the timeout each time) and recovers automatically.
+
+**A failed update never clears data.** Each district keeps its last good data with the time it was fetched, and entities stay available for up to 24 hours without a successful update. While updates are failing:
+
+- the Feed Status sensor turns `stale` once the data is older than twice the update interval (at least 60 minutes),
+- every entity has `stale: true` and `data_age_minutes` attributes,
+- forecast days are re-aligned to the calendar at midnight, so yesterday's forecast never shows as "today".
+
+Heat Health Alert and thunderstorm asthma data are kept the same way when only the VicEmergency feed fails. If VicEmergency's own `lastUpdated` is more than 30 minutes old the feed itself is considered stale (`vicemergency_feed_stale`).
 
 The Feed Status diagnostic sensor and the Lovelace card's status indicator make this visible without checking logs.
 
@@ -111,7 +119,13 @@ Card options:
 - `show_title` — Set to `false` to hide the header
 - `districts` — List of districts with `slug` and optional `name`
 
-The card displays a subtle feed health indicator dot in the footer: green (ok), amber (degraded/fallback), or red (failed).
+The card shows, for each district:
+
+- the fire danger rating per day in AFDRS colours, with a flashing **TFB** badge on days of Total Fire Ban,
+- a Heat Health Alert chip and/or a thunderstorm asthma chip **only** when one is declared / moderate or high (nothing on ordinary days),
+- the district name (or the title, for a single district) links to CFA's page for that district.
+
+The footer has a feed health dot: green (ok), amber (degraded/fallback), orange (stale — showing last good data, with its time) or red (failed).
 
 ## Supported Districts
 
@@ -127,7 +141,9 @@ The card displays a subtle feed health indicator dot in the footer: green (ok), 
 | `east-gippsland` | East Gippsland |
 | `west-and-south-gippsland` | West & South Gippsland |
 
-You can add multiple districts — each creates its own set of sensors. All districts share a single HTTP request to the combined feed.
+You can add multiple districts — each creates its own set of sensors. All districts share a single request to each feed.
+
+Not sure which district you are in? The setup form pre-selects the district nearest your Home Assistant home location (using CFA's list of councils per district). Near a district boundary, check CFA's [Find your fire weather district](https://www.cfa.vic.gov.au/warnings-restrictions/find-your-fire-weather-district) page.
 
 ## Installation
 
@@ -142,126 +158,180 @@ You can add multiple districts — each creates its own set of sensors. All dist
 ### Manual
 
 1. Download the [latest release](../../releases/latest) zip or clone the repository
-2. Copy the following into your Home Assistant `config/` directory:
-
-   ```
-   config/
-   ├── custom_components/
-   │   └── cfa_fire_forecast/        ← copy this entire folder
-   │       ├── www/
-   │       │   └── cfa-fire-forecast-card.js
-   │       ├── translations/
-   │       │   └── en.json
-   │       ├── __init__.py
-   │       ├── config_flow.py
-   │       ├── const.py
-   │       ├── coordinator.py
-   │       ├── manifest.json
-   │       ├── sensor.py
-   │       └── strings.json
-   └── www/                           ← copy this folder (Lovelace card fallback)
-       └── cfa-fire-forecast-card.js
-   ```
-
-   The `custom_components/cfa_fire_forecast/` folder is required. The `www/` folder at the root is a fallback for the Lovelace card — the integration will attempt to auto-register the card from its own `www/` subfolder, but having it in `config/www/` ensures it works if auto-registration fails.
-
+2. Copy `custom_components/cfa_fire_forecast/` (the whole folder, including `www/` and `translations/`) into your Home Assistant `config/custom_components/` directory
 3. Restart Home Assistant
-4. If the Lovelace card doesn't auto-register, add it manually: **Settings → Dashboards → three dots → Resources → Add Resource** with URL `/local/cfa-fire-forecast-card.js` and type **JavaScript Module**
+4. The Lovelace card is served from the integration and registered automatically on dashboards in storage (UI) mode. If you use YAML-mode resources, add it manually: URL `/cfa_fire_forecast_ui/cfa-fire-forecast-card.js`, type **JavaScript Module**
 
 ## Configuration
 
 1. Go to **Settings → Devices & Services → Add Integration**
 2. Search for **CFA Fire Danger Forecast**
-3. Select your fire district from the dropdown
+3. Select your fire district from the dropdown (the district nearest your home location is pre-selected)
 4. Done! Sensors will appear within moments
 
 ### Options
 
 After adding the integration, click **Configure** on the integration page to adjust:
 
-- **Update interval** — How often to poll the CFA feed (300–86400 seconds, default 1800)
+- **Update interval** — How often to poll the feeds (300–86400 seconds, default 1800)
 - **Forecast days** — How many days of forecast sensors to create (1–4, default 4)
 
 ## Automation Examples
 
-### Notify on Extreme or Catastrophic rating
+The integration does not send notifications itself; it provides entities to automate on. These examples alert once when a Total Fire Ban is declared or fire danger is Extreme/Catastrophic, like the VicEmergency desktop widget. Replace `central` and `notify.mobile_app_your_phone` with your own.
+
+As in the widget, each alert is sent once per day and district:
+
+- triggering on `off` → `on` fires once per declaration; because a failed update keeps the last good data, a network blip does not make the binary sensors go `unavailable` and back, so outages shorter than 24 hours cause no repeat alerts;
+- at midnight tomorrow's forecast becomes today's, which also turns the *today* sensor on. The condition below skips that roll-over (the forecast date changed), since you were already told the day before.
+
+### Total Fire Ban declared (today or tomorrow)
 
 ```yaml
 automation:
-  - alias: "CFA Extreme Fire Danger Alert"
-    trigger:
-      - platform: state
-        entity_id: sensor.cfa_central_fire_district_max_fire_danger_rating
-        to:
-          - "EXTREME"
-          - "CATASTROPHIC"
-    action:
-      - service: notify.mobile_app_your_phone
+  - alias: "CFA Total Fire Ban declared"
+    triggers:
+      - trigger: state
+        entity_id:
+          - binary_sensor.cfa_central_fire_district_total_fire_ban_today
+          - binary_sensor.cfa_central_fire_district_total_fire_ban_tomorrow
+        from: "off"
+        to: "on"
+    conditions:
+      # Skip the midnight roll-over of tomorrow's alert into today
+      - condition: template
+        value_template: >
+          {{ trigger.entity_id.endswith('_tomorrow')
+             or trigger.from_state.attributes.forecast_date
+                == trigger.to_state.attributes.forecast_date }}
+    actions:
+      - action: notify.mobile_app_your_phone
         data:
-          title: "🔥 Fire Danger Warning"
+          title: "Total Fire Ban"
           message: >
-            {{ trigger.to_state.state }} fire danger rating forecast for
-            {{ state_attr(trigger.entity_id, 'worst_day') }}
-            in the Central fire district.
+            Total Fire Ban {{ 'today' if trigger.entity_id.endswith('_today') else 'tomorrow' }}
+            ({{ state_attr(trigger.entity_id, 'date') }}) in the
+            {{ state_attr(trigger.entity_id, 'district') }} district.
+          data:
+            url: "{{ state_attr(trigger.entity_id, 'district_url') }}"
 ```
 
-### Notify on Total Fire Ban
+### Extreme or Catastrophic fire danger
 
 ```yaml
 automation:
-  - alias: "CFA Total Fire Ban Alert"
-    trigger:
-      - platform: state
-        entity_id: sensor.cfa_central_fire_district_total_fire_ban_today
-        to: "Yes"
-    action:
-      - service: notify.mobile_app_your_phone
+  - alias: "CFA elevated fire danger"
+    triggers:
+      - trigger: state
+        entity_id:
+          - binary_sensor.cfa_central_fire_district_elevated_fire_danger_today
+          - binary_sensor.cfa_central_fire_district_elevated_fire_danger_tomorrow
+        from: "off"
+        to: "on"
+      # Escalation from Extreme to Catastrophic
+      - trigger: state
+        entity_id:
+          - sensor.cfa_central_fire_district_fire_danger_rating_today
+          - sensor.cfa_central_fire_district_fire_danger_rating_tomorrow
+        from: "EXTREME"
+        to: "CATASTROPHIC"
+    conditions:
+      # Skip the midnight roll-over of tomorrow's alert into today
+      - condition: template
+        value_template: >
+          {{ trigger.entity_id.endswith('_tomorrow')
+             or trigger.from_state.attributes.forecast_date
+                == trigger.to_state.attributes.forecast_date }}
+    actions:
+      - variables:
+          day: "{{ 'today' if trigger.entity_id.endswith('_today') else 'tomorrow' }}"
+          rating: "{{ state_attr(trigger.entity_id, 'fire_danger_rating') or trigger.to_state.state }}"
+      - action: notify.mobile_app_your_phone
         data:
-          title: "🚫 Total Fire Ban Today"
-          message: "A Total Fire Ban is in effect today for the Central fire district."
+          title: "{{ rating | title }} fire danger"
+          message: "Fire danger is {{ rating }} {{ day }} in the Central district."
 ```
 
-### Notify on feed problems
+### Heat Health Alert or thunderstorm asthma
 
 ```yaml
 automation:
-  - alias: "CFA Feed Problem Alert"
-    trigger:
-      - platform: state
+  - alias: "Heat health / thunderstorm asthma"
+    triggers:
+      - trigger: state
+        entity_id: sensor.cfa_central_fire_district_heat_health_alert
+        from: "none"
+      - trigger: state
+        entity_id: sensor.cfa_central_fire_district_thunderstorm_asthma_risk
+        attribute: elevated
+        to: true
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "Health alert"
+          message: >
+            {% if trigger.entity_id.endswith('heat_health_alert') %}
+              {{ trigger.to_state.state }} declared for the Central district today.
+            {% else %}
+              Thunderstorm asthma risk is {{ trigger.to_state.state }} today.
+            {% endif %}
+```
+
+### Feed problems
+
+```yaml
+automation:
+  - alias: "CFA feed problem"
+    triggers:
+      - trigger: state
         entity_id: sensor.cfa_central_fire_district_feed_status
-        to: "failed"
+        to:
+          - "stale"
+          - "failed"
         for: "02:00:00"
-    action:
-      - service: notify.mobile_app_your_phone
+    actions:
+      - action: notify.mobile_app_your_phone
         data:
-          title: "⚠️ CFA Feed Issue"
+          title: "CFA feed issue"
           message: >
-            CFA fire data feed has been unavailable for 2 hours.
-            Fire danger ratings may be stale.
+            CFA fire data has not updated since
+            {{ state_attr('sensor.cfa_central_fire_district_feed_status', 'last_successful_update') }}.
+            Fire danger ratings may be out of date.
 ```
 
 ## Fire Danger Ratings (AFDRS)
 
 | Rating | Severity | Colour | Icon |
 |---|---|---|---|
-| NO RATING | 0 | Grey | `mdi:shield-check` |
-| LOW-MODERATE | 1 | Light Green | `mdi:fire` |
-| MODERATE | 2 | Green | `mdi:fire` |
-| HIGH | 3 | Yellow | `mdi:fire-alert` |
-| EXTREME | 4 | Orange | `mdi:alert-octagon` |
-| CATASTROPHIC | 5 | Red | `mdi:skull-crossbones` |
+| NO RATING | 0 | Grey `#ACACAC` | `mdi:shield-check` |
+| LOW-MODERATE | 1 | Light Green `#8DC44D` | `mdi:fire` |
+| MODERATE | 2 | Green `#64BF30` | `mdi:fire` |
+| HIGH | 3 | Yellow `#FFE000` | `mdi:fire-alert` |
+| EXTREME | 4 | Orange `#F78100` | `mdi:alert-octagon` |
+| CATASTROPHIC | 5 | Dark Red `#AD0909` | `mdi:skull-crossbones` |
 
-Colours follow the official Australian Fire Danger Rating System (AFDRS) introduced in September 2022.
+Colours follow the official Australian Fire Danger Rating System (AFDRS) introduced in September 2022. LOW-MODERATE is no longer issued in Victoria and is kept only for compatibility. Outside the fire season, and for the last day of the CFA feed before the Bureau's forecast reaches it, the rating is `NO RATING`.
 
 ## Data Source
 
-Data is fetched from the official CFA RSS feeds:
-- **Combined feed** (primary): `https://www.cfa.vic.gov.au/cfa/rssfeed/tfbfdrforecast_rss.xml`
-- **Individual feeds** (fallback): `https://www.cfa.vic.gov.au/cfa/rssfeed/{district}-firedistrict_rss.xml`
+- **CFA combined feed** (primary): `https://www.cfa.vic.gov.au/cfa/rssfeed/tfbfdrforecast_rss.xml`
+- **VicEmergency feed** (fire danger fallback; Heat Health Alerts and thunderstorm asthma): `https://emergency.vic.gov.au/public/osom-geojson.json` — the `properties.conditions` block, per fire weather district
+- **CFA per-district feeds** (last fallback): `https://www.cfa.vic.gov.au/cfa/rssfeed/{district}-firedistrict_rss.xml`
+- **CFA district pages** (links): `https://www.cfa.vic.gov.au/warnings-and-restrictions/fire-bans-ratings-and-restrictions/total-fire-bans-fire-danger-ratings/{district}-fire-district`
+
+Heat Health Alerts are issued by the Victorian Department of Health and thunderstorm asthma forecasts by the Department of Health with the Bureau of Meteorology; both are republished in the VicEmergency feed.
+
+## Development
+
+Parser tests run offline against saved feed samples, without Home Assistant:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ## Disclaimer
 
-This information is for general reference only. Always check the [official CFA website](https://www.cfa.vic.gov.au/warnings-restrictions/total-fire-bans-and-ratings) for the most current fire danger ratings and restrictions.
+This information is for general reference only. Always check the [official CFA website](https://www.cfa.vic.gov.au/warnings-and-restrictions/fire-bans-ratings-and-restrictions/total-fire-bans-fire-danger-ratings) and [VicEmergency](https://emergency.vic.gov.au/respond/) for the most current fire danger ratings and restrictions.
 
 **In case of fire emergency, call 000 immediately.**
 
@@ -270,6 +340,7 @@ This information is for general reference only. Always check the [official CFA w
 - **Data Source**: [Country Fire Authority (CFA)](https://www.cfa.vic.gov.au/) Victoria, Australia
 - **Original WordPress Plugin**: [cfa-4-day-forecast](https://github.com/customwebsite/cfa-4-day-forecast) by Shaun Haddrill
 - **Home Assistant Integration**: Adapted for HACS
+- **VicEmergency Übersicht widget**: heat health, thunderstorm asthma, district auto-detection and alerting behaviour brought across in v1.3.0
 
 ## License
 
