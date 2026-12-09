@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
     BinarySensorEntity,
 )
 from homeassistant.core import HomeAssistant
@@ -70,6 +71,8 @@ class _CfaDayBinarySensor(CfaEntity, BinarySensorEntity):
 
 class CfaTotalFireBanBinarySensor(_CfaDayBinarySensor):
     """On when a Total Fire Ban applies to the district (incl. statewide)."""
+    # A Total Fire Ban is a safety matter for the household: show it under Security.
+    _attr_device_class = BinarySensorDeviceClass.SAFETY
 
     def __init__(
         self, coordinator: CfaFireForecastCoordinator, district_slug: str, day_index: int
