@@ -90,11 +90,25 @@ class CfaFireForecastCard extends HTMLElement {
     return 3 + (this._config.districts ? this._config.districts.length : 1);
   }
 
+  // Entity ids follow the district's display name (e.g. "West & South Gippsland"
+  // -> cfa_west_south_gippsland_...), not its slug, so find the prefix from the
+  // entity whose district_url names this slug; fall back to the slug form.
+  _prefix(slug) {
+    const want = "/" + slug + "-fire-district";
+    for (const id in this._hass.states) {
+      if (!id.startsWith("sensor.cfa_") || !id.endsWith("_fire_district_fire_danger_rating_today")) continue;
+      const st = this._hass.states[id];
+      const url = st && st.attributes && st.attributes.district_url;
+      if (url && url.endsWith(want)) return id.slice("sensor.".length, -"fire_danger_rating_today".length);
+    }
+    return "cfa_" + slug.replace(/-/g, "_") + "_fire_district_";
+  }
+
   _getEntities(slug) {
     if (!this._hass) return null;
-    const safe = slug.replace(/-/g, "_");
-    const pfx = "sensor.cfa_" + safe + "_fire_district_";
-    const bpfx = "binary_sensor.cfa_" + safe + "_fire_district_";
+    const base = this._prefix(slug);
+    const pfx = "sensor." + base;
+    const bpfx = "binary_sensor." + base;
     const e = {};
     for (const key of DAY_KEYS) {
       e[key] = {
@@ -128,9 +142,7 @@ class CfaFireForecastCard extends HTMLElement {
 
   _getFeedStatus(slug) {
     if (!this._hass) return null;
-    const safe = slug.replace(/-/g, "_");
-    const entity_id = "sensor.cfa_" + safe + "_fire_district_feed_status";
-    return this._hass.states[entity_id] || null;
+    return this._hass.states["sensor." + this._prefix(slug) + "feed_status"] || null;
   }
 
   _getWorstFeedStatus() {
