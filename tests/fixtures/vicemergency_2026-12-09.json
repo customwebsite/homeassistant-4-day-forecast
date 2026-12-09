@@ -1,0 +1,234 @@
+{
+ "type": "FeatureCollection",
+ "properties": {
+  "conditions": {
+   "fdr": {
+    "East Gippsland": "MODERATE",
+    "West and South Gippsland": "MODERATE",
+    "North East": "MODERATE",
+    "Central": "MODERATE",
+    "North Central": "MODERATE",
+    "Northern Country": "HIGH",
+    "South West": "MODERATE",
+    "Wimmera": "HIGH",
+    "Mallee": "HIGH"
+   },
+   "tfb": {
+    "East Gippsland": "NO - RESTRICTIONS MAY APPLY",
+    "West and South Gippsland": "NO - RESTRICTIONS MAY APPLY",
+    "North East": "NO - RESTRICTIONS MAY APPLY",
+    "Central": "NO - RESTRICTIONS MAY APPLY",
+    "North Central": "NO - RESTRICTIONS MAY APPLY",
+    "Northern Country": "NO - RESTRICTIONS MAY APPLY",
+    "South West": "NO - RESTRICTIONS MAY APPLY",
+    "Wimmera": "NO - RESTRICTIONS MAY APPLY",
+    "Mallee": "NO - RESTRICTIONS MAY APPLY"
+   },
+   "forecasts": [
+    {
+     "fdr": {
+      "East Gippsland": "MODERATE",
+      "West and South Gippsland": "MODERATE",
+      "North East": "MODERATE",
+      "Central": "MODERATE",
+      "North Central": "MODERATE",
+      "Northern Country": "HIGH",
+      "South West": "MODERATE",
+      "Wimmera": "HIGH",
+      "Mallee": "HIGH"
+     },
+     "tfb": {
+      "East Gippsland": "NO - RESTRICTIONS MAY APPLY",
+      "West and South Gippsland": "NO - RESTRICTIONS MAY APPLY",
+      "North East": "NO - RESTRICTIONS MAY APPLY",
+      "Central": "NO - RESTRICTIONS MAY APPLY",
+      "North Central": "NO - RESTRICTIONS MAY APPLY",
+      "Northern Country": "NO - RESTRICTIONS MAY APPLY",
+      "South West": "NO - RESTRICTIONS MAY APPLY",
+      "Wimmera": "NO - RESTRICTIONS MAY APPLY",
+      "Mallee": "NO - RESTRICTIONS MAY APPLY"
+     },
+     "date": "2026-12-08T13:00:00.000Z",
+     "heat": {
+      "Mallee": "Not Declared",
+      "Wimmera": "Not Declared",
+      "Northern Country": "Not Declared",
+      "North East": "Not Declared",
+      "East Gippsland": "Not Declared",
+      "West and South Gippsland": "Not Declared",
+      "Central": "Not Declared",
+      "North Central": "Not Declared",
+      "South West": "Not Declared"
+     },
+     "asthma": {
+      "Mallee": "Minor",
+      "Wimmera": "Minor",
+      "Northern Country": "Minor",
+      "North East": "Minor",
+      "East Gippsland": "Minor",
+      "West and South Gippsland": "Minor",
+      "Central": "Minor",
+      "North Central": "Minor",
+      "South West": "Minor"
+     }
+    },
+    {
+     "fdr": {
+      "East Gippsland": "MODERATE",
+      "West and South Gippsland": "MODERATE",
+      "North East": "MODERATE",
+      "Central": "MODERATE",
+      "North Central": "MODERATE",
+      "Northern Country": "MODERATE",
+      "South West": "MODERATE",
+      "Wimmera": "HIGH",
+      "Mallee": "HIGH"
+     },
+     "tfb": {
+      "East Gippsland": "NO - RESTRICTIONS MAY APPLY",
+      "West and South Gippsland": "NO - RESTRICTIONS MAY APPLY",
+      "North East": "NO - RESTRICTIONS MAY APPLY",
+      "Central": "NO - RESTRICTIONS MAY APPLY",
+      "North Central": "NO - RESTRICTIONS MAY APPLY",
+      "Northern Country": "NO - RESTRICTIONS MAY APPLY",
+      "South West": "NO - RESTRICTIONS MAY APPLY",
+      "Wimmera": "NO - RESTRICTIONS MAY APPLY",
+      "Mallee": "NO - RESTRICTIONS MAY APPLY"
+     },
+     "date": "2026-12-09T13:00:00.000Z",
+     "heat": {
+      "Mallee": "Not Declared",
+      "Wimmera": "Not Declared",
+      "Northern Country": "Not Declared",
+      "North East": "Not Declared",
+      "East Gippsland": "Not Declared",
+      "West and South Gippsland": "Not Declared",
+      "Central": "Not Declared",
+      "North Central": "Not Declared",
+      "South West": "Not Declared"
+     },
+     "asthma": {
+      "Mallee": "Minor",
+      "Wimmera": "Minor",
+      "Northern Country": "Minor",
+      "North East": "Minor",
+      "East Gippsland": "Minor",
+      "West and South Gippsland": "Minor",
+      "Central": "Minor",
+      "North Central": "Minor",
+      "South West": "Minor"
+     }
+    },
+    {
+     "fdr": {
+      "East Gippsland": "MODERATE",
+      "West and South Gippsland": "MODERATE",
+      "North East": "MODERATE",
+      "Central": "MODERATE",
+      "North Central": "MODERATE",
+      "Northern Country": "MODERATE",
+      "South West": "MODERATE",
+      "Wimmera": "MODERATE",
+      "Mallee": "MODERATE"
+     },
+     "tfb": {
+      "East Gippsland": "NO - RESTRICTIONS MAY APPLY",
+      "West and South Gippsland": "NO - RESTRICTIONS MAY APPLY",
+      "North East": "NO - RESTRICTIONS MAY APPLY",
+      "Central": "NO - RESTRICTIONS MAY APPLY",
+      "North Central": "NO - RESTRICTIONS MAY APPLY",
+      "Northern Country": "NO - RESTRICTIONS MAY APPLY",
+      "South West": "NO - RESTRICTIONS MAY APPLY",
+      "Wimmera": "NO - RESTRICTIONS MAY APPLY",
+      "Mallee": "NO - RESTRICTIONS MAY APPLY"
+     },
+     "date": "2026-12-10T13:00:00.000Z",
+     "heat": {
+      "Mallee": "Not Declared",
+      "Wimmera": "Not Declared",
+      "Northern Country": "Not Declared",
+      "North East": "Not Declared",
+      "East Gippsland": "Not Declared",
+      "West and South Gippsland": "Not Declared",
+      "Central": "Not Declared",
+      "North Central": "Not Declared",
+      "South West": "Not Declared"
+     },
+     "asthma": {
+      "Mallee": "None",
+      "Wimmera": "None",
+      "Northern Country": "None",
+      "North East": "None",
+      "East Gippsland": "None",
+      "West and South Gippsland": "None",
+      "Central": "None",
+      "North Central": "None",
+      "South West": "None"
+     }
+    },
+    {
+     "fdr": {
+      "East Gippsland": "MODERATE",
+      "West and South Gippsland": "MODERATE",
+      "North East": "MODERATE",
+      "Central": "MODERATE",
+      "North Central": "MODERATE",
+      "Northern Country": "HIGH",
+      "South West": "MODERATE",
+      "Wimmera": "HIGH",
+      "Mallee": "HIGH"
+     },
+     "tfb": {
+      "East Gippsland": "NO - RESTRICTIONS MAY APPLY",
+      "West and South Gippsland": "NO - RESTRICTIONS MAY APPLY",
+      "North East": "NO - RESTRICTIONS MAY APPLY",
+      "Central": "NO - RESTRICTIONS MAY APPLY",
+      "North Central": "NO - RESTRICTIONS MAY APPLY",
+      "Northern Country": "NO - RESTRICTIONS MAY APPLY",
+      "South West": "NO - RESTRICTIONS MAY APPLY",
+      "Wimmera": "NO - RESTRICTIONS MAY APPLY",
+      "Mallee": "NO - RESTRICTIONS MAY APPLY"
+     },
+     "date": "2026-12-11T13:00:00.000Z",
+     "heat": {
+      "Mallee": "Not Declared",
+      "Wimmera": "Not Declared",
+      "Northern Country": "Not Declared",
+      "North East": "Not Declared",
+      "East Gippsland": "Not Declared",
+      "West and South Gippsland": "Not Declared",
+      "Central": "Not Declared",
+      "North Central": "Not Declared",
+      "South West": "Not Declared"
+     }
+    }
+   ],
+   "heat": {
+    "Mallee": "Not Declared",
+    "Wimmera": "Not Declared",
+    "Northern Country": "Not Declared",
+    "North East": "Not Declared",
+    "East Gippsland": "Not Declared",
+    "West and South Gippsland": "Not Declared",
+    "Central": "Not Declared",
+    "North Central": "Not Declared",
+    "South West": "Not Declared"
+   },
+   "asthma": {
+    "Mallee": "Minor",
+    "Wimmera": "Minor",
+    "Northern Country": "Minor",
+    "North East": "Minor",
+    "East Gippsland": "Minor",
+    "West and South Gippsland": "Minor",
+    "Central": "Minor",
+    "North Central": "Minor",
+    "South West": "Minor"
+   }
+  },
+  "notices": [],
+  "lastUpdated": "2026-12-09T00:40:20.638Z",
+  "featureCount": 126
+ },
+ "features": []
+}

@@ -1,0 +1,31 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "CFA Fire Danger Forecast",
+        "description": "Select a CFA fire weather district to monitor fire danger ratings, Total Fire Bans, Heat Health Alerts and thunderstorm asthma forecasts.\n\nDistrict nearest your home location: **{detected}** (near a district boundary, check CFA's \"Find your fire weather district\" page).",
+        "data": {
+          "district": "Fire district"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to reach the CFA or VicEmergency feeds. Please check your internet connection and try again."
+    },
+    "abort": {
+      "already_configured": "This fire district is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "CFA Fire Forecast Options",
+        "description": "A failed update keeps the last good data (shown as stale) for up to 24 hours.",
+        "data": {
+          "scan_interval": "Update interval (seconds, 300–86400)",
+          "forecast_days": "Forecast days for rating sensors (1–4)"
+        }
+      }
+    }
+  }
+}
