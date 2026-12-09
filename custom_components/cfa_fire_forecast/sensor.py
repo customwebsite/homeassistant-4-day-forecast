@@ -21,6 +21,7 @@ from .const import (
     ELEVATED_RATINGS,
     RATING_COLOURS,
     RATING_ICONS,
+    STALE_MINUTES,
 )
 from .coordinator import CfaFireForecastCoordinator
 from .entity import DAY_FRIENDLY, DAY_LABELS, CfaEntity, district_url
@@ -235,11 +236,7 @@ class _CfaHealthSensor(CfaEntity, SensorEntity):
     def _health_attrs(self) -> dict[str, Any]:
         health = self._health() or {}
         fetched = self._health_fetched()
-        stale = (
-            fetched is None
-            or dt_util.utcnow() - fetched > self.coordinator.stale_after
-            or self.coordinator.vicemergency_feed_stale
-        )
+        stale = self.coordinator.is_stale(health.get("updated"), fetched, dt_util.utcnow())
         return {
             "forecast": [
                 {"date": d["date"], self._key: d.get(self._key)}
@@ -318,7 +315,8 @@ class CfaFeedStatusSensor(CfaEntity, SensorEntity):
     ok:       fresh data from the CFA combined feed
     degraded: fresh data, but from a fallback feed (VicEmergency or the
               per-district CFA feeds), or heat/asthma data is missing
-    stale:    the last polls failed; last good data is still shown
+    stale:    data was published over 30 minutes ago (widget rule), e.g.
+              because polls are failing; last good data is still shown
     failed:   no usable data
     """
 
@@ -374,7 +372,7 @@ class CfaFeedStatusSensor(CfaEntity, SensorEntity):
             "consecutive_failures": coord.consecutive_failures,
             "vicemergency_updated": coord.vicemergency_updated,
             "vicemergency_feed_stale": coord.vicemergency_feed_stale,
-            "stale_after_minutes": int(coord.stale_after.total_seconds() // 60),
+            "stale_after_minutes": STALE_MINUTES,
         }
         if coord.failed_districts:
             attrs["failed_districts"] = coord.failed_districts

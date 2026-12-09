@@ -66,7 +66,7 @@ Entity IDs are derived from names, so yours may differ if you renamed the device
 
 **Feed Status**: `feed_source`, `combined_failures`, `fallback_active`, `consecutive_failures`, `failed_districts`, `last_error`, `vicemergency_error`, `vicemergency_updated`, `vicemergency_feed_stale`, `feed_published`, `stale_after_minutes`, staleness attributes.
 
-**Staleness attributes** (on most entities): `stale` (true when the last successful update is older than twice the update interval, at least 60 minutes), `data_age_minutes`, `last_successful_update` (ISO time).
+**Staleness attributes** (on most entities): `stale` (true when the data's source last published more than 30 minutes ago — the CFA feed's `pubDate` or VicEmergency's `lastUpdated`; both normally republish about every 10 minutes), `data_age_minutes`, `last_successful_update` (ISO time).
 
 ## Feed Resilience
 
@@ -80,11 +80,11 @@ After 3 consecutive combined-feed failures the combined feed is only retried eve
 
 **A failed update never clears data.** Each district keeps its last good data with the time it was fetched, and entities stay available for up to 24 hours without a successful update. While updates are failing:
 
-- the Feed Status sensor turns `stale` once the data is older than twice the update interval (at least 60 minutes),
+- the Feed Status sensor turns `stale` once the data was published more than 30 minutes ago (the VicEmergency widget's rule),
 - every entity has `stale: true` and `data_age_minutes` attributes,
 - forecast days are re-aligned to the calendar at midnight, so yesterday's forecast never shows as "today".
 
-Heat Health Alert and thunderstorm asthma data are kept the same way when only the VicEmergency feed fails. If VicEmergency's own `lastUpdated` is more than 30 minutes old the feed itself is considered stale (`vicemergency_feed_stale`).
+Heat Health Alert and thunderstorm asthma data are kept the same way when only the VicEmergency feed fails. If VicEmergency's own `lastUpdated` was already more than 30 minutes old when fetched, the feed itself is stuck (`vicemergency_feed_stale`).
 
 The Feed Status diagnostic sensor and the Lovelace card's status indicator make this visible without checking logs.
 
@@ -303,7 +303,7 @@ automation:
 
 | Rating | Severity | Colour | Icon |
 |---|---|---|---|
-| NO RATING | 0 | Grey `#ACACAC` | `mdi:shield-check` |
+| NO RATING | 0 | Grey `#8E8E93` | `mdi:shield-check` |
 | LOW-MODERATE | 1 | Light Green `#8DC44D` | `mdi:fire` |
 | MODERATE | 2 | Green `#64BF30` | `mdi:fire` |
 | HIGH | 3 | Yellow `#FFE000` | `mdi:fire-alert` |

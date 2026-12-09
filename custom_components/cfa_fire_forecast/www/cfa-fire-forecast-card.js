@@ -20,7 +20,7 @@
 
 // Official AFDRS colours
 const RATING_COLOURS = {
-  "NO RATING":     { bg: "#ACACAC",  text: "#FFFFFF", label: "No rating" },
+  "NO RATING":     { bg: "#8E8E93",  text: "#FFFFFF", label: "No rating" },
   "LOW-MODERATE":  { bg: "#8DC44D",  text: "#FFFFFF" },
   "MODERATE":      { bg: "#64BF30",  text: "#FFFFFF" },
   "HIGH":          { bg: "#FFE000",  text: "#1E1E20" },

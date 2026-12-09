@@ -18,12 +18,10 @@ TIMEZONE = "Australia/Melbourne"
 # Data older than this (no successful poll) makes entities unavailable.
 # Shorter outages keep the last good data and are reported as "stale".
 MAX_DATA_AGE_HOURS = 24
-# Data is reported stale when the last successful poll is older than
-# max(2 x update interval, this many minutes).
-STALE_AFTER_MINUTES = 60
-# VicEmergency publishes every few minutes; a lastUpdated older than this
-# means the feed itself is stuck (same threshold as the VicEmergency widget).
-VICEMERGENCY_STALE_MINUTES = 30
+# Data is stale when its source last published more than this long ago
+# (VicEmergency widget rule: lastUpdated older than 30 minutes). Applied to
+# the CFA feed's pubDate too; both feeds republish about every 10 minutes.
+STALE_MINUTES = 30
 
 # Ratings that count as "elevated" fire danger (binary sensors, alerts).
 ELEVATED_RATINGS = ("EXTREME", "CATASTROPHIC")
@@ -104,7 +102,7 @@ RATING_SEVERITY = {
 # Moderate=green, High=yellow, Extreme=orange, Catastrophic=dark red.
 # LOW-MODERATE is no longer issued in Victoria but kept for older data.
 RATING_COLOURS = {
-    "NO RATING": "#ACACAC",
+    "NO RATING": "#8E8E93",  # widget's grey for unrated days
     "LOW-MODERATE": "#8DC44D",
     "MODERATE": "#64BF30",
     "HIGH": "#FFE000",

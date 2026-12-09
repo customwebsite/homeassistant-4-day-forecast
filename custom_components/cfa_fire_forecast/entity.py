@@ -60,8 +60,10 @@ class CfaEntity(CoordinatorEntity[CfaFireForecastCoordinator]):
         return int((dt_util.utcnow() - fetched).total_seconds() // 60)
 
     def _is_stale(self) -> bool:
-        fetched = self._fetched_at()
-        return fetched is None or dt_util.utcnow() - fetched > self.coordinator.stale_after
+        district = self._district_data() or {}
+        return self.coordinator.is_stale(
+            district.get("pub_date"), self._fetched_at(), dt_util.utcnow()
+        )
 
     def _days(self) -> list[dict[str, Any] | None]:
         """Forecast days aligned to [today, tomorrow, day 3, day 4]."""

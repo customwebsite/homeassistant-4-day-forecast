@@ -21,6 +21,7 @@ import json
 import math
 import re
 from datetime import date, datetime
+from email.utils import parsedate_to_datetime
 from html import unescape
 from typing import Any
 from xml.etree import ElementTree
@@ -172,6 +173,22 @@ def parse_iso_datetime(value: Any) -> datetime | None:
     try:
         dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+    return dt
+
+
+def parse_pub_date(value: Any) -> datetime | None:
+    """Parse a feed publication time: RFC 2822 (CFA pubDate) or ISO (VicEmergency)."""
+    if not value or not isinstance(value, str):
+        return None
+    dt = parse_iso_datetime(value)
+    if dt is not None:
+        return dt
+    try:
+        dt = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=ZoneInfo("UTC"))

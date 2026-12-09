@@ -39,8 +39,7 @@ from .const import (
     DISTRICTS,
     DOMAIN,
     MAX_DATA_AGE_HOURS,
-    STALE_AFTER_MINUTES,
-    VICEMERGENCY_STALE_MINUTES,
+    STALE_MINUTES,
     VICEMERGENCY_URL,
 )
 from .parser import (
@@ -48,6 +47,7 @@ from .parser import (
     parse_cfa_combined,
     parse_cfa_district,
     parse_iso_datetime,
+    parse_pub_date,
     parse_vicemergency,
 )
 
@@ -169,15 +169,17 @@ class CfaFireForecastCoordinator(DataUpdateCoordinator[dict[str, DistrictData]])
         published = parse_iso_datetime(self._vic_updated)
         if published is None or self._vic_fetched_at is None:
             return False
-        return self._vic_fetched_at - published > timedelta(
-            minutes=VICEMERGENCY_STALE_MINUTES
-        )
+        return self._vic_fetched_at - published > timedelta(minutes=STALE_MINUTES)
 
-    @property
-    def stale_after(self) -> timedelta:
-        """Age after which data counts as stale."""
-        interval = self.update_interval or timedelta(seconds=DEFAULT_SCAN_INTERVAL)
-        return max(2 * interval, timedelta(minutes=STALE_AFTER_MINUTES))
+    @staticmethod
+    def is_stale(published: Any, fetched_at: datetime | None, now: datetime) -> bool:
+        """Widget rule: stale when the source published over 30 minutes ago.
+
+        *published* is the feed's own time (CFA pubDate or VicEmergency
+        lastUpdated); the fetch time is used when the feed has none.
+        """
+        ref = parse_pub_date(published) or fetched_at
+        return ref is None or now - ref > timedelta(minutes=STALE_MINUTES)
 
     @staticmethod
     def max_data_age() -> timedelta:

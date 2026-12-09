@@ -242,6 +242,13 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(parser.nearest_district(-33.87, 151.21))  # Sydney
         self.assertIsNone(parser.nearest_district(None, None))
 
+    def test_pub_date(self) -> None:
+        cfa = parser.parse_pub_date("Wed, 09 Dec 2026 00:39:17 GMT")
+        vic = parser.parse_pub_date("2026-12-09T00:39:20.453Z")
+        self.assertEqual((vic - cfa).total_seconds(), 3.453)
+        self.assertIsNone(parser.parse_pub_date("garbage"))
+        self.assertIsNone(parser.parse_pub_date(None))
+
     def test_normalisers(self) -> None:
         self.assertEqual(parser.normalise_rating("high"), "HIGH")
         self.assertEqual(parser.normalise_rating("Low - Moderate"), "LOW-MODERATE")
