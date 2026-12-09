@@ -1,6 +1,6 @@
 # CFA Fire Danger Forecast for Home Assistant
 
-[![HACS Compatible](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz/)
+[![Marketplace Validation](https://github.com/customwebsite/homeassistant-4-day-forecast/actions/workflows/marketplace-validate.yml/badge.svg)](https://github.com/customwebsite/homeassistant-4-day-forecast/actions/workflows/marketplace-validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 A Home Assistant custom integration that provides real-time **fire danger ratings** and **Total Fire Ban** status for all CFA (Country Fire Authority) fire districts across Victoria, Australia, plus **Heat Health Alerts** and **epidemic thunderstorm asthma** forecasts for the same districts.
@@ -147,13 +147,16 @@ Not sure which district you are in? The setup form pre-selects the district near
 
 ## Installation
 
-### HACS (Recommended)
+### Home Assistant Marketplace (Recommended)
 
-1. Open HACS in your Home Assistant instance
-2. Click the **three dots** menu → **Custom repositories**
-3. Add the repository URL as an **Integration**
-4. Search for **CFA Fire Danger Forecast** and install it
-5. Restart Home Assistant
+Requires Home Assistant 2026.11 or later.
+
+[![Open your Home Assistant instance and show this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=customwebsite&repository=homeassistant-4-day-forecast&category=integration)
+
+1. Click the badge above, or go to **Settings → Marketplace**, select **Add from link** in the upper-right corner, enter `https://github.com/customwebsite/homeassistant-4-day-forecast` and select **Add**. If asked, choose **Integration** as the type
+2. Open **CFA Fire Danger Forecast** in the Marketplace and install it
+3. Restart Home Assistant
+4. Go to **Settings → Devices & Services → Add Integration → CFA Fire Danger Forecast**
 
 ### Manual
 
@@ -339,7 +342,7 @@ This information is for general reference only. Always check the [official CFA w
 
 - **Data Source**: [Country Fire Authority (CFA)](https://www.cfa.vic.gov.au/) Victoria, Australia
 - **Original WordPress Plugin**: [cfa-4-day-forecast](https://github.com/customwebsite/cfa-4-day-forecast) by Shaun Haddrill
-- **Home Assistant Integration**: Adapted for HACS
+- **Home Assistant Integration**: Adapted for the Home Assistant Marketplace
 - **VicEmergency Übersicht widget**: heat health, thunderstorm asthma, district auto-detection and alerting behaviour brought across in v1.3.0
 
 ## License
