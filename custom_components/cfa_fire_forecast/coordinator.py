@@ -1,379 +1,82 @@
 """Data coordinator for the CFA Fire Forecast integration.
 
-Fetches fire danger ratings and Total Fire Ban status from CFA RSS feeds.
+Fetches fire danger ratings and Total Fire Ban status, plus Heat Health
+Alerts and thunderstorm asthma forecasts.
 
-Strategy:
-  1. Try the combined feed (all districts, 1 HTTP request)
-  2. On failure, fall back to individual per-district feeds
-  3. Track consecutive combined-feed failures and skip straight to
-     individual feeds after repeated failures (auto-recovers periodically)
+Fire danger / Total Fire Ban, in order of preference:
+  1. CFA combined RSS feed (all districts, 1 HTTP request)
+  2. VicEmergency GeoJSON feed conditions block (fetched anyway for heat
+     and asthma, on a different host - so it is a real fallback)
+  3. CFA per-district RSS feeds (1 request per tracked district)
+After repeated combined-feed failures the combined feed is only retried
+every few cycles (saves the timeout delay).
+
+Heat Health Alerts and thunderstorm asthma come only from VicEmergency.
+
+Resilience: each district keeps its last good data, with the time it was
+fetched. A failed poll never clears data; entities stay available (and
+report themselves stale) until the data is older than MAX_DATA_AGE_HOURS.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
-from datetime import timedelta
-from html import unescape
+from datetime import datetime, timedelta
 from typing import Any
-from xml.etree import ElementTree
 
 import aiohttp
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CFA_COMBINED_RSS_URL,
     CFA_RSS_URL,
     DEFAULT_SCAN_INTERVAL,
-    DISTRICT_FEED_NAMES,
     DISTRICTS,
     DOMAIN,
-    RATING_SEVERITY,
+    MAX_DATA_AGE_HOURS,
+    STALE_AFTER_MINUTES,
+    VICEMERGENCY_STALE_MINUTES,
+    VICEMERGENCY_URL,
+)
+from .parser import (
+    has_fire_ratings,
+    parse_cfa_combined,
+    parse_cfa_district,
+    parse_iso_datetime,
+    parse_vicemergency,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-# After this many consecutive combined-feed failures, skip straight to
-# individual feeds for a while (saves the timeout delay each cycle).
+# After this many consecutive combined-feed failures, skip straight to the
+# fallbacks for a while (saves the timeout delay each cycle).
 _COMBINED_FAIL_THRESHOLD = 3
 # Re-try the combined feed every N cycles even while in fallback mode.
 _COMBINED_RETRY_INTERVAL = 10
 
-# ---------------------------------------------------------------------------
-# Regex patterns for parsing the HTML description in RSS items
-# ---------------------------------------------------------------------------
+_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
-RE_RATING = re.compile(
-    r"(?:^|\b)("
-    + "|".join(re.escape(d) for d in DISTRICT_FEED_NAMES.values())
-    + r"):\s*(NO RATING|LOW-MODERATE|MODERATE|HIGH|EXTREME|CATASTROPHIC)",
-    re.IGNORECASE,
-)
-RE_TFB_NO = re.compile(
-    r"is\s+not\s+currently\s+a\s+day\s+of\s+Total\s+Fire\s+Ban",
-    re.IGNORECASE,
-)
-RE_TFB_DECLARED = re.compile(
-    r"(?:has\s+been\s+)?declared\s+a\s+day\s+of\s+Total\s+Fire\s+Ban",
-    re.IGNORECASE,
-)
-RE_TFB_IS = re.compile(
-    r"is\s+(?:currently\s+)?a\s+day\s+of\s+Total\s+Fire\s+Ban",
-    re.IGNORECASE,
-)
-RE_TFB_STATEWIDE = re.compile(
-    r"(?:whole\s+State\s+of\s+Victoria|statewide)",
-    re.IGNORECASE,
-)
-RE_TFB_DISTRICT_LIST = re.compile(
-    r"Total\s+Fire\s+Ban\s+(?:in\s+the\s+|for\s+the\s+)(.*?)(?:district\(?s?\)?|$)",
-    re.IGNORECASE | re.DOTALL,
-)
-RE_ISSUED_AT = re.compile(
-    r"Bureau\s+of\s+Meteorology\s+forecast\s+issued\s+at:\s*(.+)",
-    re.IGNORECASE,
-)
+type DistrictData = dict[str, Any]
 
 
-def _build_district_tfb_pattern(district_name: str) -> re.Pattern:
-    """Build a regex that matches a district name in a TFB declaration list.
-
-    Uses negative lookbehind to prevent partial matches, e.g. "Central"
-    must not match inside "North Central".  This mirrors the approach used
-    by the working WordPress CFA plugin (v4.9+).
-    """
-    escaped = re.escape(district_name)
-
-    if district_name == "Central":
-        # "Central" must NOT match when preceded by "North "
-        return re.compile(r"(?<!North )" + escaped, re.IGNORECASE)
-
-    # For all other districts the full multi-word name is specific enough;
-    # a non-word-char boundary on the left prevents accidental mid-word hits.
-    return re.compile(r"(?<!\w)" + escaped, re.IGNORECASE)
-
-
-def _strip_html(text: str) -> str:
-    """Remove HTML tags and decode entities."""
-    text = unescape(text)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
-
-
-def _parse_item(description_html: str, district_name: str) -> dict[str, Any]:
-    """Parse the HTML description from a single RSS <item>.
-
-    Works identically whether the description comes from the combined feed
-    (all districts present) or from a per-district feed (only one district).
-    Extracts data for the specified *district_name* using district-aware
-    regex matching.
-    """
-    text = _strip_html(description_html)
-
-    # -- Fire danger rating (district-specific) --
-    rating = "UNKNOWN"
-    for m in RE_RATING.finditer(text):
-        matched_district = m.group(1).strip()
-        if matched_district.upper() == district_name.upper():
-            rating = m.group(2).upper()
-            break
-    # Fallback: if we didn't match a specific district, take the first match
-    if rating == "UNKNOWN":
-        m = RE_RATING.search(text)
-        if m:
-            rating = m.group(2).upper()
-
-    # -- Total Fire Ban status (district-aware) --
-    # The TFB declaration text appears in ALL district feeds (not just the
-    # affected ones), so we must parse the listed districts and check if ours
-    # is mentioned.  Uses negative lookbehind so "Central" doesn't match
-    # inside "North Central" — same approach as the WordPress CFA plugin.
-    total_fire_ban = False
-    if RE_TFB_NO.search(text):
-        total_fire_ban = False
-    elif RE_TFB_STATEWIDE.search(text):
-        total_fire_ban = True
-    elif RE_TFB_DECLARED.search(text) or RE_TFB_IS.search(text):
-        # A TFB has been declared — extract the district list portion only
-        # (between "Total Fire Ban in the ..." and "district(s)") to avoid
-        # false positives from rating lines like "East Gippsland: HIGH".
-        m = RE_TFB_DISTRICT_LIST.search(text)
-        if m:
-            district_list_text = m.group(1)
-            district_re = _build_district_tfb_pattern(district_name)
-            total_fire_ban = bool(district_re.search(district_list_text))
-        else:
-            # TFB declared but can't parse district list — assume it applies
-            total_fire_ban = True
-
-    # -- BoM forecast issue time --
-    issued_at = None
-    m = RE_ISSUED_AT.search(text)
-    if m:
-        issued_at = m.group(1).strip()
-
-    return {
-        "rating": rating,
-        "total_fire_ban": total_fire_ban,
-        "issued_at": issued_at,
-        "severity": RATING_SEVERITY.get(rating, 0),
-        "description_raw": text,
-    }
-
-
-# ---------------------------------------------------------------------------
-# RSS XML parsing helpers
-# ---------------------------------------------------------------------------
-
-def _parse_rss_xml(raw: str) -> tuple[str | None, list[tuple[str, str]]]:
-    """Parse an RSS XML string into (pub_date, [(title, description), ...]).
-
-    Returns the channel pubDate and a list of forecast items (skipping
-    non-forecast items like "Fire restrictions by municipality").
-    """
-    root = ElementTree.fromstring(raw.encode("utf-8"))
-    channel = root.find("channel")
-    if channel is None:
-        raise ValueError("Invalid RSS structure — no <channel> element")
-
-    pub_date = None
-    pub_el = channel.find("pubDate")
-    if pub_el is not None and pub_el.text:
-        pub_date = pub_el.text.strip()
-
-    forecast_items: list[tuple[str, str]] = []
-    for item in channel.findall("item"):
-        title_el = item.find("title")
-        desc_el = item.find("description")
-        if title_el is None or desc_el is None:
-            continue
-        title_text = (title_el.text or "").strip()
-        desc_text = desc_el.text or ""
-
-        # Skip non-forecast items
-        if not re.match(
-            r"(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Today|Tomorrow)",
-            title_text,
-            re.IGNORECASE,
-        ):
-            continue
-        forecast_items.append((title_text, desc_text))
-
-    return pub_date, forecast_items
-
-
-# ---------------------------------------------------------------------------
-# Feed fetching strategies
-# ---------------------------------------------------------------------------
-
-async def _fetch_combined_feed(
-    session: aiohttp.ClientSession,
-    district_slugs: set[str],
-) -> dict[str, dict[str, Any]]:
-    """Fetch the combined CFA RSS feed and parse for all tracked districts.
-
-    Returns a dict keyed by district slug, each containing:
-        district_name, pub_date, forecasts: [day0, day1, ...]
-    Raises UpdateFailed on any HTTP or parsing error.
-    """
-    async with session.get(
-        CFA_COMBINED_RSS_URL,
-        timeout=aiohttp.ClientTimeout(total=30),
-    ) as resp:
+async def _get(session: aiohttp.ClientSession, url: str) -> bytes:
+    """GET a URL and return the body; raise UpdateFailed on HTTP errors."""
+    async with session.get(url, timeout=_TIMEOUT) as resp:
         if resp.status != 200:
-            raise UpdateFailed(
-                f"Combined feed returned HTTP {resp.status}"
-            )
-        raw = await resp.text()
-
-    try:
-        pub_date, forecast_items = _parse_rss_xml(raw)
-    except (ElementTree.ParseError, ValueError) as err:
-        raise UpdateFailed(f"Error parsing combined feed XML: {err}") from err
-
-    # Validate: the combined feed should contain ratings for every district
-    # in every item.  If we got a response but it has zero forecast items,
-    # treat it as a structural failure so fallback kicks in.
-    if not forecast_items:
-        raise UpdateFailed("Combined feed returned no forecast items")
-
-    result: dict[str, dict[str, Any]] = {}
-    for slug in district_slugs:
-        result[slug] = {
-            "district_slug": slug,
-            "district_name": DISTRICTS.get(slug, slug),
-            "pub_date": pub_date,
-            "forecasts": [],
-        }
-
-    for title_text, desc_text in forecast_items:
-        for slug in district_slugs:
-            feed_name = DISTRICT_FEED_NAMES.get(slug, DISTRICTS.get(slug, slug))
-            parsed = _parse_item(desc_text, feed_name)
-            parsed["date_label"] = title_text
-            result[slug]["forecasts"].append(parsed)
-
-    # Sanity check: if every tracked district got UNKNOWN ratings for every
-    # day, the combined feed structure may have changed.  Raise so we fall
-    # back to individual feeds where the structure is more predictable.
-    all_unknown = all(
-        all(f["rating"] == "UNKNOWN" for f in data["forecasts"])
-        for data in result.values()
-        if data["forecasts"]
-    )
-    if all_unknown and district_slugs:
-        raise UpdateFailed(
-            "Combined feed returned data but all ratings are UNKNOWN — "
-            "feed structure may have changed"
-        )
-
-    return result
+            raise UpdateFailed(f"{url} returned HTTP {resp.status}")
+        return await resp.read()
 
 
-async def _fetch_individual_feed(
-    session: aiohttp.ClientSession,
-    district_slug: str,
-) -> dict[str, Any]:
-    """Fetch and parse the per-district CFA RSS feed for a single district.
+class CfaFireForecastCoordinator(DataUpdateCoordinator[dict[str, DistrictData]]):
+    """Shared coordinator for all configured districts.
 
-    Returns: {district_slug, district_name, pub_date, forecasts: [...]}
-    """
-    url = CFA_RSS_URL.format(slug=district_slug)
-    district_name = DISTRICTS.get(district_slug, district_slug)
-    feed_name = DISTRICT_FEED_NAMES.get(district_slug, district_name)
-
-    async with session.get(
-        url,
-        timeout=aiohttp.ClientTimeout(total=30),
-    ) as resp:
-        if resp.status != 200:
-            raise UpdateFailed(
-                f"Error fetching CFA data for {district_name}: HTTP {resp.status}"
-            )
-        raw = await resp.text()
-
-    try:
-        pub_date, forecast_items = _parse_rss_xml(raw)
-    except (ElementTree.ParseError, ValueError) as err:
-        raise UpdateFailed(
-            f"Error parsing CFA RSS XML for {district_name}: {err}"
-        ) from err
-
-    forecasts: list[dict[str, Any]] = []
-    for title_text, desc_text in forecast_items:
-        parsed = _parse_item(desc_text, feed_name)
-        parsed["date_label"] = title_text
-        forecasts.append(parsed)
-
-    return {
-        "district_slug": district_slug,
-        "district_name": district_name,
-        "pub_date": pub_date,
-        "forecasts": forecasts,
-    }
-
-
-async def _fetch_individual_feeds(
-    session: aiohttp.ClientSession,
-    district_slugs: set[str],
-) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """Fetch all tracked districts using individual per-district feeds.
-
-    Fetches concurrently.  Districts that fail individually are logged
-    but don't block the others.  Raises UpdateFailed only if ALL fail.
-
-    Returns (result_dict, failed_slugs).
-    """
-    tasks = {
-        slug: _fetch_individual_feed(session, slug)
-        for slug in district_slugs
-    }
-    results_raw = await asyncio.gather(*tasks.values(), return_exceptions=True)
-
-    result: dict[str, dict[str, Any]] = {}
-    errors: list[str] = []
-
-    for slug, res in zip(tasks.keys(), results_raw):
-        if isinstance(res, Exception):
-            _LOGGER.warning("Individual feed failed for %s: %s", slug, res)
-            errors.append(slug)
-        else:
-            result[slug] = res
-
-    if not result:
-        raise UpdateFailed(
-            f"All individual district feeds failed: {', '.join(errors)}"
-        )
-
-    if errors:
-        _LOGGER.warning(
-            "Some district feeds failed (%s), %d/%d districts updated",
-            ", ".join(errors),
-            len(result),
-            len(district_slugs),
-        )
-
-    return result, errors
-
-
-# ---------------------------------------------------------------------------
-# Coordinator
-# ---------------------------------------------------------------------------
-
-class CfaFireForecastCoordinator(DataUpdateCoordinator):
-    """Shared coordinator that fetches CFA feeds with fallback strategy.
-
-    Primary: combined feed (1 HTTP request for all districts).
-    Fallback: individual per-district feeds (1 request each, concurrent).
-
-    A single instance is shared across all config entries.  Each entry
-    registers its district slug so the coordinator knows which districts
-    to parse.
+    A single instance serves every config entry; each entry registers its
+    district slug. ``data`` is {slug: district data}.
     """
 
     def __init__(
@@ -383,16 +86,22 @@ class CfaFireForecastCoordinator(DataUpdateCoordinator):
     ) -> None:
         """Initialise the coordinator."""
         self._district_slugs: set[str] = set()
-        self._combined_fail_count: int = 0
-        self._cycle_count: int = 0
-        self._last_source: str = "none"
+        self._combined_fail_count = 0
+        self._cycle_count = 0
+        self._last_source = "none"
         self._last_error: str | None = None
         self._failed_districts: list[str] = []
-        self._fallback_active: bool = False
+        self._fallback_active = False
+        self._consecutive_failures = 0
+        self._vic_error: str | None = None
+        self._vic_updated: str | None = None
+        self._vic_fetched_at: datetime | None = None
 
         super().__init__(
             hass,
             _LOGGER,
+            # Shared by several config entries, so not tied to one of them.
+            config_entry=None,
             name=DOMAIN,
             update_interval=timedelta(seconds=scan_interval),
         )
@@ -412,30 +121,68 @@ class CfaFireForecastCoordinator(DataUpdateCoordinator):
         """Return the set of currently tracked district slugs."""
         return set(self._district_slugs)
 
+    # -- Health information -------------------------------------------------
+
     @property
     def last_source(self) -> str:
-        """Return which feed was used on the last successful update."""
+        """Which feed supplied fire danger data on the last successful poll."""
         return self._last_source
 
     @property
     def last_error(self) -> str | None:
-        """Return the last error message, if any."""
+        """Last error message, if any."""
         return self._last_error
 
     @property
     def combined_fail_count(self) -> int:
-        """Return consecutive combined-feed failure count."""
+        """Consecutive combined-feed failure count."""
         return self._combined_fail_count
 
     @property
     def fallback_active(self) -> bool:
-        """Return whether we're in sustained fallback mode."""
+        """Whether the combined feed is being skipped after repeated failures."""
         return self._fallback_active
 
     @property
     def failed_districts(self) -> list[str]:
-        """Return districts that failed on last individual-feed fetch."""
+        """Districts that failed on the last individual-feed fetch."""
         return list(self._failed_districts)
+
+    @property
+    def consecutive_failures(self) -> int:
+        """Polls in a row that produced no new fire danger data."""
+        return self._consecutive_failures
+
+    @property
+    def vicemergency_error(self) -> str | None:
+        """Last VicEmergency feed error (heat/asthma source), if any."""
+        return self._vic_error
+
+    @property
+    def vicemergency_updated(self) -> str | None:
+        """VicEmergency feed's own lastUpdated timestamp (ISO)."""
+        return self._vic_updated
+
+    @property
+    def vicemergency_feed_stale(self) -> bool:
+        """True when VicEmergency's lastUpdated is older than expected."""
+        published = parse_iso_datetime(self._vic_updated)
+        if published is None or self._vic_fetched_at is None:
+            return False
+        return self._vic_fetched_at - published > timedelta(
+            minutes=VICEMERGENCY_STALE_MINUTES
+        )
+
+    @property
+    def stale_after(self) -> timedelta:
+        """Age after which data counts as stale."""
+        interval = self.update_interval or timedelta(seconds=DEFAULT_SCAN_INTERVAL)
+        return max(2 * interval, timedelta(minutes=STALE_AFTER_MINUTES))
+
+    @staticmethod
+    def max_data_age() -> timedelta:
+        """Age after which data is too old to show (entities unavailable)."""
+        return timedelta(hours=MAX_DATA_AGE_HOURS)
 
     # -- Update interval management -----------------------------------------
 
@@ -443,98 +190,192 @@ class CfaFireForecastCoordinator(DataUpdateCoordinator):
         """Change the polling interval (takes effect on next cycle)."""
         self.update_interval = timedelta(seconds=seconds)
 
-    # -- Data fetching with fallback ----------------------------------------
+    # -- Fetching -----------------------------------------------------------
 
-    async def _async_update_data(self) -> dict[str, dict[str, Any]]:
-        """Fetch data from CFA RSS feeds.
+    async def _fetch_combined(self, session: aiohttp.ClientSession) -> dict[str, Any]:
+        raw = await _get(session, CFA_COMBINED_RSS_URL)
+        try:
+            return parse_cfa_combined(raw)
+        except (ValueError, SyntaxError) as err:  # ParseError is a SyntaxError
+            raise UpdateFailed(f"Combined feed: {err}") from err
 
-        Tries the combined feed first; on failure falls back to individual
-        per-district feeds.  After repeated combined failures, skips
-        straight to individual feeds (avoiding the timeout penalty) but
-        periodically retries the combined feed to auto-recover.
-        """
-        if not self._district_slugs:
-            return {}
+    async def _fetch_vicemergency(
+        self, session: aiohttp.ClientSession
+    ) -> dict[str, Any]:
+        raw = await _get(session, VICEMERGENCY_URL)
+        try:
+            return parse_vicemergency(raw)
+        except ValueError as err:  # includes JSONDecodeError
+            raise UpdateFailed(f"VicEmergency feed: {err}") from err
+
+    async def _fetch_individual(
+        self, session: aiohttp.ClientSession, slugs: set[str]
+    ) -> tuple[dict[str, Any], list[str]]:
+        async def one(slug: str) -> dict[str, Any]:
+            raw = await _get(session, CFA_RSS_URL.format(slug=slug))
+            try:
+                return parse_cfa_district(raw, slug)
+            except (ValueError, SyntaxError) as err:
+                raise UpdateFailed(f"{slug} feed: {err}") from err
+
+        ordered = sorted(slugs)
+        results = await asyncio.gather(
+            *(one(s) for s in ordered), return_exceptions=True
+        )
+        ok: dict[str, Any] = {}
+        failed: list[str] = []
+        for slug, res in zip(ordered, results, strict=True):
+            if isinstance(res, BaseException):
+                if not isinstance(res, Exception):
+                    raise res
+                _LOGGER.debug("Individual feed failed for %s: %s", slug, res)
+                failed.append(slug)
+            else:
+                ok[slug] = res
+        return ok, failed
+
+    def _use_combined_this_cycle(self) -> bool:
+        if self._combined_fail_count < _COMBINED_FAIL_THRESHOLD:
+            self._fallback_active = False
+            return True
+        self._fallback_active = True
+        return self._cycle_count % _COMBINED_RETRY_INTERVAL == 0
+
+    async def _async_update_data(self) -> dict[str, DistrictData]:
+        """Fetch all sources and merge them with the last good data."""
+        previous: dict[str, DistrictData] = dict(self.data or {})
+        slugs = set(self._district_slugs)
+        if not slugs:
+            return previous
 
         self._cycle_count += 1
         session = async_get_clientsession(self.hass)
+        now = dt_util.utcnow()
+        errors: list[str] = []
 
-        # Decide whether to attempt the combined feed this cycle
-        try_combined = True
-        if self._combined_fail_count >= _COMBINED_FAIL_THRESHOLD:
-            self._fallback_active = True
-            # In fallback mode — only retry combined feed periodically
-            if self._cycle_count % _COMBINED_RETRY_INTERVAL != 0:
-                try_combined = False
-                _LOGGER.debug(
-                    "Skipping combined feed (failed %d consecutive times, "
-                    "next retry in %d cycles)",
-                    self._combined_fail_count,
-                    _COMBINED_RETRY_INTERVAL
-                    - (self._cycle_count % _COMBINED_RETRY_INTERVAL),
-                )
+        try_combined = self._use_combined_this_cycle()
+        combined_coro = self._fetch_combined(session) if try_combined else None
+        vic_coro = self._fetch_vicemergency(session)
+        if combined_coro is not None:
+            combined_res, vic_res = await asyncio.gather(
+                combined_coro, vic_coro, return_exceptions=True
+            )
         else:
-            self._fallback_active = False
+            combined_res = None
+            (vic_res,) = await asyncio.gather(vic_coro, return_exceptions=True)
+        for res in (combined_res, vic_res):
+            if isinstance(res, BaseException) and not isinstance(res, Exception):
+                raise res
 
-        # -- Attempt 1: Combined feed --
+        # -- VicEmergency (heat/asthma, and fire fallback) --
+        vic: dict[str, Any] | None = None
+        if isinstance(vic_res, Exception):
+            self._vic_error = str(vic_res) or type(vic_res).__name__
+            _LOGGER.debug("VicEmergency feed failed: %s", self._vic_error)
+        else:
+            vic = vic_res
+            self._vic_error = None
+            self._vic_updated = vic.get("updated")
+            self._vic_fetched_at = now
+
+        # -- Fire danger: combined -> VicEmergency -> individual --
+        fire: dict[str, Any] = {}
+        source = "none"
+        self._failed_districts = []
         if try_combined:
-            try:
-                result = await _fetch_combined_feed(
-                    session, self._district_slugs
+            if isinstance(combined_res, Exception):
+                self._combined_fail_count += 1
+                msg = str(combined_res) or type(combined_res).__name__
+                errors.append(f"combined: {msg}")
+                log = (
+                    _LOGGER.warning
+                    if self._combined_fail_count == _COMBINED_FAIL_THRESHOLD
+                    else _LOGGER.debug
                 )
-                # Success — reset failure state
-                if self._combined_fail_count > 0:
+                log(
+                    "CFA combined feed failed %d time(s) in a row: %s",
+                    self._combined_fail_count,
+                    msg,
+                )
+            else:
+                if self._combined_fail_count >= _COMBINED_FAIL_THRESHOLD:
                     _LOGGER.info(
-                        "Combined feed recovered after %d failures",
+                        "CFA combined feed recovered after %d failures",
                         self._combined_fail_count,
                     )
                 self._combined_fail_count = 0
                 self._fallback_active = False
-                self._last_source = "combined"
-                self._last_error = None
-                self._failed_districts = []
-                return result
-            except (UpdateFailed, aiohttp.ClientError, Exception) as err:
-                self._combined_fail_count += 1
-                error_msg = str(err)
-                if self._combined_fail_count == _COMBINED_FAIL_THRESHOLD:
-                    _LOGGER.warning(
-                        "Combined feed failed %d times — entering sustained "
-                        "fallback mode (individual feeds). Will retry combined "
-                        "feed every %d cycles. Last error: %s",
-                        self._combined_fail_count,
-                        _COMBINED_RETRY_INTERVAL,
-                        error_msg,
-                    )
-                else:
-                    _LOGGER.warning(
-                        "Combined feed failed (attempt %d): %s — "
-                        "falling back to individual feeds",
-                        self._combined_fail_count,
-                        error_msg,
-                    )
+                fire = {s: combined_res[s] for s in slugs if s in combined_res}
+                source = "combined"
 
-        # -- Attempt 2: Individual per-district feeds --
-        try:
-            result, failed_slugs = await _fetch_individual_feeds(
-                session, self._district_slugs
-            )
-            self._last_source = "individual"
-            self._failed_districts = failed_slugs
-            if failed_slugs:
-                self._last_error = (
-                    f"Individual feeds failed for: {', '.join(failed_slugs)}"
-                )
+        if not fire and vic is not None and has_fire_ratings(vic):
+            fire = {
+                s: {"pub_date": vic.get("updated"), "forecasts": vic["districts"][s]["forecasts"]}
+                for s in slugs
+                if s in vic["districts"]
+            }
+            source = "vicemergency"
+        elif not fire and vic is not None:
+            errors.append("vicemergency: no fire danger ratings in feed")
+        elif not fire and self._vic_error:
+            errors.append(f"vicemergency: {self._vic_error}")
+
+        if not fire:
+            ok, failed = await self._fetch_individual(session, slugs)
+            fire = ok
+            self._failed_districts = failed
+            if ok:
+                source = "individual"
+            if failed:
+                errors.append(f"individual feeds failed for: {', '.join(failed)}")
+
+        # -- Merge with last good data --
+        result: dict[str, DistrictData] = {}
+        for slug in slugs:
+            old = previous.get(slug)
+            if slug in fire:
+                entry: DistrictData = {
+                    "district_slug": slug,
+                    "district_name": DISTRICTS.get(slug, slug),
+                    "source": source,
+                    "pub_date": fire[slug].get("pub_date"),
+                    "forecasts": fire[slug]["forecasts"],
+                    "fetched_at": now,
+                }
+            elif old is not None:
+                entry = dict(old)
             else:
-                self._last_error = None
+                continue
+
+            if vic is not None and slug in vic["districts"]:
+                entry["health"] = {
+                    "forecasts": [
+                        {"date": f["date"], "heat": f["heat"], "asthma": f["asthma"]}
+                        for f in vic["districts"][slug]["forecasts"]
+                    ],
+                    "updated": vic.get("updated"),
+                    "fetched_at": now,
+                }
+            elif old is not None and old.get("health"):
+                entry["health"] = old["health"]
+            else:
+                entry.setdefault("health", None)
+            result[slug] = entry
+
+        self._last_error = "; ".join(errors) or None
+        if fire:
+            self._last_source = source
+            self._consecutive_failures = 0
             return result
-        except UpdateFailed as err:
-            self._last_error = str(err)
-            self._failed_districts = list(self._district_slugs)
-            raise
-        except Exception as err:
-            self._last_error = str(err)
-            self._failed_districts = list(self._district_slugs)
-            raise UpdateFailed(
-                f"Both combined and individual feeds failed: {err}"
-            ) from err
+
+        # Nothing new for fire danger. HA keeps self.data (the last good
+        # data) on UpdateFailed and logs the outage once; entities stay
+        # available until the data is older than MAX_DATA_AGE_HOURS. Keep any
+        # fresh heat/asthma data we did get.
+        self._consecutive_failures += 1
+        if result and vic is not None:
+            self.data = result
+        raise UpdateFailed(
+            "No fire danger data from any CFA or VicEmergency feed "
+            f"({self._last_error})"
+        )
