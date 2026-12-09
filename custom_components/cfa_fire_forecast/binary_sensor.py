@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
-    BinarySensorDeviceClass,
     BinarySensorEntity,
 )
 from homeassistant.core import HomeAssistant
@@ -44,7 +43,9 @@ async def async_setup_entry(
 class _CfaDayBinarySensor(CfaEntity, BinarySensorEntity):
     """A forecast-day binary sensor."""
 
-    _attr_device_class = BinarySensorDeviceClass.SAFETY
+    # No device class: an outside-world event, not a fault or safety sensor of
+    # this home, so HA's Maintenance/Security summaries don't count it.
+    _attr_device_class = None
 
     def __init__(
         self, coordinator: CfaFireForecastCoordinator, district_slug: str, day_index: int
