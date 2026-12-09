@@ -26,7 +26,7 @@ Fire danger data is sourced from the official [CFA RSS feeds](https://www.cfa.vi
 - **Lovelace card auto-registration** — card works immediately after install, no manual resource URL needed (the resource URL carries the version, so browsers pick up a new card after an upgrade)
 - **Stale entity cleanup** — orphaned entities removed automatically on config changes
 - **UI-based configuration** via Config Flow (no YAML required)
-- **Configurable update interval** (default: 30 minutes)
+- **Configurable update interval** (default: 5 minutes, so data never ages past the 30-minute stale threshold between polls)
 
 ## Entities Created
 
@@ -173,7 +173,7 @@ Not sure which district you are in? The setup form pre-selects the district near
 
 After adding the integration, click **Configure** on the integration page to adjust:
 
-- **Update interval** — How often to poll the feeds (300–86400 seconds, default 1800)
+- **Update interval** — How often to poll the feeds (300–86400 seconds, default 300; above 1200 the data will show as stale between polls)
 - **Forecast days** — How many days of forecast sensors to create (1–4, default 4)
 
 ## Automation Examples

@@ -9,7 +9,7 @@ CONF_DISTRICTS = "districts"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_FORECAST_DAYS = "forecast_days"
 
-DEFAULT_SCAN_INTERVAL = 1800  # 30 minutes in seconds
+DEFAULT_SCAN_INTERVAL = 300  # 5 minutes: must stay well under STALE_MINUTES
 DEFAULT_FORECAST_DAYS = 4
 
 # Fire weather districts and the forecasts are on Victorian local time.
