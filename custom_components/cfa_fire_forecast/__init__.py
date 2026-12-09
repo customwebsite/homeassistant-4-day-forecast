@@ -1,155 +1,181 @@
 """CFA Fire Forecast integration for Home Assistant.
 
-Fetches fire danger ratings and Total Fire Ban status from the
-Country Fire Authority (CFA) Victoria RSS feeds.
+Fire danger ratings and Total Fire Ban status for the Country Fire Authority
+(CFA) Victoria fire districts, plus Heat Health Alerts and thunderstorm
+asthma forecasts from the VicEmergency feed.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-import os
+from dataclasses import dataclass
+from pathlib import Path
 
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.typing import ConfigType
 
 from .const import CONF_DISTRICT, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN
 from .coordinator import CfaFireForecastCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
-_CARD_REGISTERED_KEY = f"{DOMAIN}_card_registered"
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+_CARD_FILE = "cfa-fire-forecast-card.js"
+_CARD_REGISTERED_KEY = "card_registered"
 _COORDINATOR_KEY = "coordinator"
-_ENTRIES_KEY = "entries"
+_MIDNIGHT_UNSUB_KEY = "midnight_unsub"
 
 
-async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Set up the CFA Fire Forecast component (domain-level, runs once).
+@dataclass
+class CfaRuntimeData:
+    """Per-entry runtime data."""
 
-    Registers the custom Lovelace card as a static resource so users
-    don't need to add it manually.
-    """
-    hass.data.setdefault(DOMAIN, {})
+    coordinator: CfaFireForecastCoordinator
+    district_slug: str
 
-    # Serve the card JS from inside the component directory
-    www_path = os.path.join(os.path.dirname(__file__), "www")
-    if os.path.isdir(www_path):
-        await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(
-                    url_path=f"/{DOMAIN}_ui",
-                    path=www_path,
-                    cache_headers=True,
-                )
-            ]
-        )
-        _LOGGER.debug("Registered static path /%s_ui -> %s", DOMAIN, www_path)
 
-        # Auto-register Lovelace resource (once only, after HA fully starts)
-        if not hass.data[DOMAIN].get(_CARD_REGISTERED_KEY):
+type CfaConfigEntry = ConfigEntry[CfaRuntimeData]
 
-            async def _register_card(event=None) -> None:
-                """Register the card JS as a Lovelace resource."""
-                resource_url = f"/{DOMAIN}_ui/cfa-fire-forecast-card.js"
 
-                if "lovelace" not in hass.data:
+def _version() -> str:
+    manifest = Path(__file__).with_name("manifest.json")
+    try:
+        return json.loads(manifest.read_text(encoding="utf-8")).get("version", "0")
+    except (OSError, ValueError):
+        return "0"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the component (once): serve and register the Lovelace card."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+
+    www_path = Path(__file__).with_name("www")
+    if not www_path.is_dir():
+        return True
+
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(url_path=f"/{DOMAIN}_ui", path=str(www_path), cache_headers=True)]
+    )
+    version = await hass.async_add_executor_job(_version)
+    # Version in the URL so browsers fetch the new card after an upgrade.
+    resource_url = f"/{DOMAIN}_ui/{_CARD_FILE}?v={version}"
+
+    async def _register_card(_event: Event | None = None) -> None:
+        """Add or update the card's Lovelace resource (storage-mode dashboards)."""
+        if domain_data.get(_CARD_REGISTERED_KEY):
+            return
+        ll_data = hass.data.get("lovelace")
+        resources = getattr(ll_data, "resources", None)
+        if resources is None and isinstance(ll_data, dict):
+            resources = ll_data.get("resources")
+        if resources is None or not hasattr(resources, "async_create_item"):
+            return  # YAML-mode resources: user adds the card manually
+        try:
+            if hasattr(resources, "loaded") and not resources.loaded:
+                await resources.async_load()
+                resources.loaded = True
+            for res in resources.async_items():
+                url = res.get("url", "")
+                if _CARD_FILE in url and f"/{DOMAIN}_ui/" in url:
+                    if url != resource_url:
+                        await resources.async_update_item(
+                            res["id"], {"res_type": "module", "url": resource_url}
+                        )
+                        _LOGGER.info("Updated Lovelace card resource to %s", resource_url)
+                    domain_data[_CARD_REGISTERED_KEY] = True
                     return
+            await resources.async_create_item({"res_type": "module", "url": resource_url})
+            domain_data[_CARD_REGISTERED_KEY] = True
+            _LOGGER.info("Registered Lovelace card resource %s", resource_url)
+        except Exception:  # noqa: BLE001 - never fail setup over the card
+            _LOGGER.debug("Could not register the Lovelace card", exc_info=True)
 
-                ll_data = hass.data["lovelace"]
-                resources = (
-                    getattr(ll_data, "resources", None)
-                    if hasattr(ll_data, "resources")
-                    else ll_data.get("resources")
-                )
-                if not resources:
-                    return
-
-                # Check if already registered (any version)
-                try:
-                    for res in resources.async_items():
-                        url = res.get("url", "")
-                        if DOMAIN in url and "cfa-fire-forecast-card" in url:
-                            hass.data[DOMAIN][_CARD_REGISTERED_KEY] = True
-                            return
-                except Exception:  # noqa: BLE001
-                    return
-
-                try:
-                    await resources.async_create_item(
-                        {"res_type": "module", "url": resource_url}
-                    )
-                    hass.data[DOMAIN][_CARD_REGISTERED_KEY] = True
-                    _LOGGER.info("Auto-registered Lovelace card: %s", resource_url)
-                except Exception:  # noqa: BLE001
-                    _LOGGER.debug("Could not auto-register Lovelace card", exc_info=True)
-
-            hass.bus.async_listen_once("homeassistant_started", _register_card)
-
+    if hass.is_running:
+        hass.async_create_task(_register_card())
+    else:
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _register_card)
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up CFA Fire Forecast from a config entry.
+async def async_setup_entry(hass: HomeAssistant, entry: CfaConfigEntry) -> bool:
+    """Set up one fire district.
 
-    Uses a shared coordinator so that all district entries share a single
-    HTTP request to the combined CFA RSS feed.
+    All district entries share one coordinator, so the combined CFA feed and
+    the VicEmergency feed are each fetched once per poll.
     """
-    hass.data.setdefault(DOMAIN, {})
-    district_slug = entry.data[CONF_DISTRICT]
-    scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    district_slug: str = entry.data[CONF_DISTRICT]
+    scan_interval: int = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
 
-    # Create or reuse the shared coordinator
-    coordinator: CfaFireForecastCoordinator | None = hass.data[DOMAIN].get(
-        _COORDINATOR_KEY
-    )
+    coordinator: CfaFireForecastCoordinator | None = domain_data.get(_COORDINATOR_KEY)
     if coordinator is None:
         coordinator = CfaFireForecastCoordinator(hass, scan_interval)
-        hass.data[DOMAIN][_COORDINATOR_KEY] = coordinator
-    else:
-        # Use the shortest scan interval across all entries
-        current = coordinator.update_interval.total_seconds()
-        if scan_interval < current:
-            coordinator.update_interval_seconds(scan_interval)
+        domain_data[_COORDINATOR_KEY] = coordinator
 
-    # Register this district with the shared coordinator
+        @callback
+        def _at_midnight(_now) -> None:
+            """Re-evaluate entities so 'today' rolls over even without a poll."""
+            coordinator.async_update_listeners()
+            hass.async_create_task(coordinator.async_request_refresh())
+
+        domain_data[_MIDNIGHT_UNSUB_KEY] = async_track_time_change(
+            hass, _at_midnight, hour=0, minute=0, second=30
+        )
+    elif coordinator.update_interval and scan_interval < coordinator.update_interval.total_seconds():
+        # Shortest interval across entries wins
+        coordinator.update_interval_seconds(scan_interval)
+
     coordinator.add_district(district_slug)
 
-    # Perform initial data fetch (or reuse cached data)
-    await coordinator.async_config_entry_first_refresh()
+    if not coordinator.data or district_slug not in coordinator.data:
+        await coordinator.async_refresh()
+    if not coordinator.data or district_slug not in coordinator.data:
+        coordinator.remove_district(district_slug)
+        _cleanup_coordinator(hass)
+        raise ConfigEntryNotReady(
+            f"No CFA fire danger data yet: {coordinator.last_error or 'unknown error'}"
+        )
 
-    # Store per-entry references
-    hass.data[DOMAIN].setdefault(_ENTRIES_KEY, {})[entry.entry_id] = {
-        "district_slug": district_slug,
-        "coordinator": coordinator,
-    }
-
+    entry.runtime_data = CfaRuntimeData(coordinator=coordinator, district_slug=district_slug)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-
     return True
 
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Handle options update — reload the entry so changes take effect."""
+async def _async_update_listener(hass: HomeAssistant, entry: CfaConfigEntry) -> None:
+    """Options changed: reload the entry."""
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+@callback
+def _cleanup_coordinator(hass: HomeAssistant) -> None:
+    """Drop the shared coordinator once no district uses it."""
+    domain_data = hass.data.get(DOMAIN, {})
+    coordinator: CfaFireForecastCoordinator | None = domain_data.get(_COORDINATOR_KEY)
+    if coordinator is None or coordinator.tracked_districts:
+        return
+    domain_data.pop(_COORDINATOR_KEY, None)
+    unsub: CALLBACK_TYPE | None = domain_data.pop(_MIDNIGHT_UNSUB_KEY, None)
+    if unsub:
+        unsub()
+    hass.async_create_task(coordinator.async_shutdown())
+    _LOGGER.debug("Removed shared coordinator (no districts tracked)")
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: CfaConfigEntry) -> bool:
     """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        entry_data = hass.data[DOMAIN].get(_ENTRIES_KEY, {}).pop(entry.entry_id, None)
-        if entry_data:
-            district_slug = entry_data["district_slug"]
-            coordinator: CfaFireForecastCoordinator = entry_data["coordinator"]
-            coordinator.remove_district(district_slug)
-
-            # If no more districts tracked, remove the shared coordinator
-            if not coordinator.tracked_districts:
-                hass.data[DOMAIN].pop(_COORDINATOR_KEY, None)
-                _LOGGER.debug("Removed shared coordinator (no districts tracked)")
-
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok:
+        entry.runtime_data.coordinator.remove_district(entry.runtime_data.district_slug)
+        _cleanup_coordinator(hass)
     return unload_ok

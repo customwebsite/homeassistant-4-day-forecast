@@ -3,374 +3,385 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntryType
-from homeassistant.helpers.entity import DeviceInfo, EntityCategory
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
 
+from . import CfaConfigEntry
 from .const import (
-    ATTRIBUTION,
     CONF_FORECAST_DAYS,
     DEFAULT_FORECAST_DAYS,
-    DISTRICTS,
     DOMAIN,
-    MANUFACTURER,
+    ELEVATED_RATINGS,
     RATING_COLOURS,
     RATING_ICONS,
 )
 from .coordinator import CfaFireForecastCoordinator
+from .entity import DAY_FRIENDLY, DAY_LABELS, CfaEntity, district_url
+from .parser import align_days, asthma_elevated, today_local
 
 _LOGGER = logging.getLogger(__name__)
 
-# Day labels used in entity naming / unique IDs
-DAY_LABELS = ["today", "tomorrow", "day_3", "day_4"]
-DAY_FRIENDLY = ["Today", "Tomorrow", "Day 3", "Day 4"]
-
-_ENTRIES_KEY = "entries"
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: CfaConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up CFA Fire Forecast sensors from a config entry."""
-    entry_data = hass.data[DOMAIN][_ENTRIES_KEY][entry.entry_id]
-    coordinator: CfaFireForecastCoordinator = entry_data["coordinator"]
-    district_slug: str = entry_data["district_slug"]
-
+    coordinator = entry.runtime_data.coordinator
+    slug = entry.runtime_data.district_slug
     forecast_days: int = entry.options.get(CONF_FORECAST_DAYS, DEFAULT_FORECAST_DAYS)
 
     entities: list[SensorEntity] = []
-    valid_unique_ids: set[str] = set()
-
-    # Create a sensor for each forecast day
     for day_index in range(forecast_days):
-        rating_sensor = CfaFireDangerRatingSensor(
-            coordinator, entry, district_slug, day_index
-        )
-        tfb_sensor = CfaTotalFireBanSensor(
-            coordinator, entry, district_slug, day_index
-        )
-        entities.append(rating_sensor)
-        entities.append(tfb_sensor)
-        valid_unique_ids.add(rating_sensor.unique_id)
-        valid_unique_ids.add(tfb_sensor.unique_id)
+        entities.append(CfaFireDangerRatingSensor(coordinator, slug, day_index))
+        entities.append(CfaTotalFireBanSensor(coordinator, slug, day_index))
+    entities.append(CfaMaxSeveritySensor(coordinator, slug))
+    entities.append(CfaHeatHealthSensor(coordinator, slug))
+    entities.append(CfaThunderstormAsthmaSensor(coordinator, slug))
+    entities.append(CfaFeedStatusSensor(coordinator, slug))
 
-    # Overall "max severity" sensor for automations
-    max_sensor = CfaMaxSeveritySensor(coordinator, entry, district_slug)
-    entities.append(max_sensor)
-    valid_unique_ids.add(max_sensor.unique_id)
+    # Remove sensors of this entry that no longer exist (e.g. fewer forecast
+    # days configured). Only the sensor domain: binary sensors are managed by
+    # their own platform.
+    valid = {e.unique_id for e in entities}
+    ent_reg = er.async_get(hass)
+    for reg_entry in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        if reg_entry.domain == "sensor" and reg_entry.unique_id not in valid:
+            _LOGGER.info("Removing stale CFA sensor %s", reg_entry.entity_id)
+            ent_reg.async_remove(reg_entry.entity_id)
 
-    # Diagnostic sensor for feed health
-    status_sensor = CfaFeedStatusSensor(coordinator, entry, district_slug)
-    entities.append(status_sensor)
-    valid_unique_ids.add(status_sensor.unique_id)
-
-    # --- Stale entity cleanup ---
-    # Remove entities that no longer belong to this config entry
-    # (e.g. if sensor types changed between versions).
-    ent_reg = async_get_entity_registry(hass)
-    for entity_entry in list(ent_reg.entities.values()):
-        if (
-            entity_entry.platform == DOMAIN
-            and entity_entry.config_entry_id == entry.entry_id
-            and entity_entry.unique_id not in valid_unique_ids
-        ):
-            _LOGGER.info(
-                "Removing stale CFA entity: %s (uid=%s)",
-                entity_entry.entity_id,
-                entity_entry.unique_id,
-            )
-            ent_reg.async_remove(entity_entry.entity_id)
-
-    async_add_entities(entities, update_before_add=True)
+    async_add_entities(entities)
 
 
-class CfaBaseSensor(CoordinatorEntity[CfaFireForecastCoordinator], SensorEntity):
-    """Base class for CFA sensors."""
-
-    _attr_has_entity_name = True
-    _attr_attribution = ATTRIBUTION
+class CfaFireDangerRatingSensor(CfaEntity, SensorEntity):
+    """Fire danger rating for one forecast day."""
 
     def __init__(
-        self,
-        coordinator: CfaFireForecastCoordinator,
-        entry: ConfigEntry,
-        district_slug: str,
+        self, coordinator: CfaFireForecastCoordinator, district_slug: str, day_index: int
     ) -> None:
-        """Initialise the base sensor."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._district_slug = district_slug
-        self._district_name = DISTRICTS.get(district_slug, district_slug)
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return device info for grouping entities."""
-        return DeviceInfo(
-            identifiers={(DOMAIN, self._district_slug)},
-            name=f"CFA {self._district_name} Fire District",
-            manufacturer=MANUFACTURER,
-            entry_type=DeviceEntryType.SERVICE,
-            configuration_url=(
-                "https://www.cfa.vic.gov.au/warnings-restrictions/"
-                f"total-fire-bans-and-ratings/{self._district_slug}-fire-district"
-            ),
-        )
-
-    def _get_district_data(self) -> dict[str, Any] | None:
-        """Retrieve this district's data block from the shared coordinator."""
-        if self.coordinator.data is None:
-            return None
-        return self.coordinator.data.get(self._district_slug)
-
-    def _get_forecast(self, index: int) -> dict[str, Any] | None:
-        """Safely retrieve a forecast day from coordinator data."""
-        district_data = self._get_district_data()
-        if district_data is None:
-            return None
-        forecasts = district_data.get("forecasts", [])
-        if index < len(forecasts):
-            return forecasts[index]
-        return None
-
-
-class CfaFireDangerRatingSensor(CfaBaseSensor):
-    """Sensor showing the fire danger rating for a specific forecast day."""
-
-    def __init__(
-        self,
-        coordinator: CfaFireForecastCoordinator,
-        entry: ConfigEntry,
-        district_slug: str,
-        day_index: int,
-    ) -> None:
-        """Initialise the fire danger rating sensor."""
-        super().__init__(coordinator, entry, district_slug)
+        """Initialise the sensor."""
+        super().__init__(coordinator, district_slug)
         self._day_index = day_index
-        self._attr_unique_id = (
-            f"cfa_{self._district_slug}_rating_{DAY_LABELS[day_index]}"
-        )
+        self._attr_unique_id = f"cfa_{district_slug}_rating_{DAY_LABELS[day_index]}"
         self._attr_name = f"Fire Danger Rating {DAY_FRIENDLY[day_index]}"
 
     @property
     def native_value(self) -> str | None:
-        """Return the fire danger rating string."""
-        forecast = self._get_forecast(self._day_index)
-        if forecast is None:
-            return None
-        return forecast.get("rating", "UNKNOWN")
+        """Rating, e.g. MODERATE; unknown if the feed has no forecast for the day."""
+        day = self._day(self._day_index)
+        return day.get("rating", "UNKNOWN") if day else None
 
     @property
     def icon(self) -> str:
-        """Return an icon based on the current rating level."""
-        rating = str(self.native_value or "").upper()
-        return RATING_ICONS.get(rating, "mdi:fire-alert")
+        """Icon by rating."""
+        return RATING_ICONS.get(str(self.native_value or ""), "mdi:fire-alert")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes."""
-        forecast = self._get_forecast(self._day_index)
-        if forecast is None:
-            return {}
+        """Attributes."""
+        attrs: dict[str, Any] = {"district_url": district_url(self._district_slug)}
+        day = self._day(self._day_index)
+        district = self._district_data() or {}
+        if day:
+            rating = day.get("rating", "UNKNOWN")
+            attrs |= {
+                "date": day.get("date_label"),
+                "forecast_date": day.get("date"),
+                "severity": day.get("severity", 0),
+                "colour": RATING_COLOURS.get(rating, "#808080"),
+                "total_fire_ban": day.get("total_fire_ban", False),
+                "elevated": rating in ELEVATED_RATINGS,
+            }
+            if day.get("issued_at"):
+                attrs["forecast_issued_at"] = day["issued_at"]
+        if district.get("pub_date"):
+            attrs["feed_published"] = district["pub_date"]
+        attrs["feed_source"] = district.get("source")
+        return attrs | self._freshness_attrs()
 
-        rating = forecast.get("rating", "UNKNOWN")
-        district_data = self._get_district_data()
-        attrs: dict[str, Any] = {
-            "date": forecast.get("date_label"),
-            "severity": forecast.get("severity", 0),
-            "colour": RATING_COLOURS.get(rating, "#808080"),
-            "total_fire_ban": forecast.get("total_fire_ban", False),
-        }
-        if forecast.get("issued_at"):
-            attrs["forecast_issued_at"] = forecast["issued_at"]
-        if district_data and district_data.get("pub_date"):
-            attrs["feed_published"] = district_data["pub_date"]
-        return attrs
 
+class CfaTotalFireBanSensor(CfaEntity, SensorEntity):
+    """Total Fire Ban for one forecast day ("Yes"/"No").
 
-class CfaTotalFireBanSensor(CfaBaseSensor):
-    """Binary-style sensor showing Total Fire Ban status for a forecast day."""
+    Kept for backwards compatibility; the binary sensors are nicer for
+    automations.
+    """
 
     def __init__(
-        self,
-        coordinator: CfaFireForecastCoordinator,
-        entry: ConfigEntry,
-        district_slug: str,
-        day_index: int,
+        self, coordinator: CfaFireForecastCoordinator, district_slug: str, day_index: int
     ) -> None:
-        """Initialise the Total Fire Ban sensor."""
-        super().__init__(coordinator, entry, district_slug)
+        """Initialise the sensor."""
+        super().__init__(coordinator, district_slug)
         self._day_index = day_index
-        self._attr_unique_id = (
-            f"cfa_{self._district_slug}_tfb_{DAY_LABELS[day_index]}"
-        )
+        self._attr_unique_id = f"cfa_{district_slug}_tfb_{DAY_LABELS[day_index]}"
         self._attr_name = f"Total Fire Ban {DAY_FRIENDLY[day_index]}"
 
     @property
     def native_value(self) -> str | None:
-        """Return 'Yes' or 'No' for Total Fire Ban status."""
-        forecast = self._get_forecast(self._day_index)
-        if forecast is None:
+        """Yes or No."""
+        day = self._day(self._day_index)
+        if day is None:
             return None
-        return "Yes" if forecast.get("total_fire_ban", False) else "No"
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes."""
-        forecast = self._get_forecast(self._day_index)
-        if forecast is None:
-            return {}
-        return {
-            "date": forecast.get("date_label"),
-            "fire_danger_rating": forecast.get("rating", "UNKNOWN"),
-        }
+        return "Yes" if day.get("total_fire_ban") else "No"
 
     @property
     def icon(self) -> str:
-        """Return icon based on TFB status."""
-        forecast = self._get_forecast(self._day_index)
-        if forecast and forecast.get("total_fire_ban"):
-            return "mdi:fire-alert"
-        return "mdi:fire-off"
+        """Icon by TFB status."""
+        return "mdi:fire-alert" if self.native_value == "Yes" else "mdi:fire-off"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Attributes."""
+        day = self._day(self._day_index)
+        if day is None:
+            return self._freshness_attrs()
+        return {
+            "date": day.get("date_label"),
+            "forecast_date": day.get("date"),
+            "fire_danger_rating": day.get("rating", "UNKNOWN"),
+        } | self._freshness_attrs()
 
 
-class CfaMaxSeveritySensor(CfaBaseSensor):
-    """Sensor showing the maximum fire danger severity across all forecast days."""
+class CfaMaxSeveritySensor(CfaEntity, SensorEntity):
+    """Highest fire danger rating over the forecast days."""
 
-    def __init__(
-        self,
-        coordinator: CfaFireForecastCoordinator,
-        entry: ConfigEntry,
-        district_slug: str,
-    ) -> None:
-        """Initialise the max severity sensor."""
-        super().__init__(coordinator, entry, district_slug)
-        self._attr_unique_id = f"cfa_{self._district_slug}_max_severity"
+    _attr_icon = "mdi:fire"
+
+    def __init__(self, coordinator: CfaFireForecastCoordinator, district_slug: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, district_slug)
+        self._attr_unique_id = f"cfa_{district_slug}_max_severity"
         self._attr_name = "Max Fire Danger Rating"
-        self._attr_icon = "mdi:fire"
+
+    def _present(self) -> list[dict[str, Any]]:
+        return [d for d in self._days() if d]
+
+    def _worst(self) -> dict[str, Any] | None:
+        days = self._present()
+        return max(days, key=lambda f: f.get("severity", 0)) if days else None
 
     @property
     def native_value(self) -> str | None:
-        """Return the highest fire danger rating across all forecast days."""
-        district_data = self._get_district_data()
-        if district_data is None:
-            return None
-        forecasts = district_data.get("forecasts", [])
-        if not forecasts:
-            return None
-        max_forecast = max(forecasts, key=lambda f: f.get("severity", 0))
-        return max_forecast.get("rating", "UNKNOWN")
+        """Worst rating."""
+        worst = self._worst()
+        return worst.get("rating", "UNKNOWN") if worst else None
 
     @property
     def icon(self) -> str:
-        """Return an icon based on the max rating level."""
-        rating = str(self.native_value or "").upper()
-        return RATING_ICONS.get(rating, "mdi:fire")
+        """Icon by rating."""
+        return RATING_ICONS.get(str(self.native_value or ""), "mdi:fire")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes."""
-        district_data = self._get_district_data()
-        if district_data is None:
-            return {}
-        forecasts = district_data.get("forecasts", [])
-        if not forecasts:
-            return {}
-        max_forecast = max(forecasts, key=lambda f: f.get("severity", 0))
-        any_tfb = any(f.get("total_fire_ban", False) for f in forecasts)
-        rating = max_forecast.get("rating", "UNKNOWN")
+        """Attributes."""
+        worst = self._worst()
+        if worst is None:
+            return self._freshness_attrs()
+        days = self._present()
+        rating = worst.get("rating", "UNKNOWN")
         return {
-            "severity": max_forecast.get("severity", 0),
+            "severity": worst.get("severity", 0),
             "colour": RATING_COLOURS.get(rating, "#808080"),
-            "any_total_fire_ban": any_tfb,
-            "worst_day": max_forecast.get("date_label"),
-            "forecast_days": len(forecasts),
-            "feed_source": self.coordinator.last_source,
+            "any_total_fire_ban": any(d.get("total_fire_ban") for d in days),
+            "any_elevated": any(d.get("rating") in ELEVATED_RATINGS for d in days),
+            "worst_day": worst.get("date_label"),
+            "worst_date": worst.get("date"),
+            "forecast_days": len(days),
+            "feed_source": (self._district_data() or {}).get("source"),
+            "district_url": district_url(self._district_slug),
+        } | self._freshness_attrs()
+
+
+class _CfaHealthSensor(CfaEntity, SensorEntity):
+    """Common code for the VicEmergency heat / asthma sensors."""
+
+    _key: str
+
+    def _health(self) -> dict[str, Any] | None:
+        district = self._district_data()
+        return district.get("health") if district else None
+
+    def _health_fetched(self) -> datetime | None:
+        health = self._health()
+        return health.get("fetched_at") if health else None
+
+    @property
+    def available(self) -> bool:
+        """Available while there is heat/asthma data within the maximum age."""
+        fetched = self._health_fetched()
+        return (
+            fetched is not None
+            and dt_util.utcnow() - fetched <= self.coordinator.max_data_age()
+        )
+
+    def _health_days(self) -> list[dict[str, Any] | None]:
+        health = self._health() or {}
+        return align_days(health.get("forecasts") or [], today_local(), 4)
+
+    def _today_value(self) -> str | None:
+        today = self._health_days()[0]
+        return today.get(self._key) if today else None
+
+    def _health_attrs(self) -> dict[str, Any]:
+        health = self._health() or {}
+        fetched = self._health_fetched()
+        stale = (
+            fetched is None
+            or dt_util.utcnow() - fetched > self.coordinator.stale_after
+            or self.coordinator.vicemergency_feed_stale
+        )
+        return {
+            "forecast": [
+                {"date": d["date"], self._key: d.get(self._key)}
+                for d in self._health_days()
+                if d and d.get(self._key) is not None
+            ],
+            "vicemergency_updated": health.get("updated"),
+            "stale": stale,
+            "last_successful_update": fetched.isoformat() if fetched else None,
         }
 
 
-class CfaFeedStatusSensor(CfaBaseSensor):
-    """Diagnostic sensor showing the health of the CFA data feed.
+class CfaHeatHealthSensor(_CfaHealthSensor):
+    """Heat Health Alert for the district today ("none" when not declared)."""
 
-    State: ok / degraded / failed
-      - ok:       combined feed working normally
-      - degraded: running on individual-feed fallback, or some districts failed
-      - failed:   no data available (coordinator has no data for this district)
+    _key = "heat"
 
-    Attributes expose feed strategy, failure counts, and error details so
-    users can build automations like "notify me if CFA feed is degraded
-    for more than 2 hours".
+    def __init__(self, coordinator: CfaFireForecastCoordinator, district_slug: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, district_slug)
+        self._attr_unique_id = f"cfa_{district_slug}_heat_health_alert"
+        self._attr_name = "Heat Health Alert"
+
+    @property
+    def native_value(self) -> str | None:
+        """Alert text from the Department of Health, or "none"."""
+        return self._today_value()
+
+    @property
+    def icon(self) -> str:
+        """Icon."""
+        return "mdi:thermometer-alert" if self.declared else "mdi:thermometer"
+
+    @property
+    def declared(self) -> bool:
+        """True when a Heat Health Alert is declared for today."""
+        value = self._today_value()
+        return bool(value) and value != "none"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Attributes."""
+        return {"declared": self.declared} | self._health_attrs()
+
+
+class CfaThunderstormAsthmaSensor(_CfaHealthSensor):
+    """Epidemic thunderstorm asthma forecast level for the district today."""
+
+    _key = "asthma"
+
+    def __init__(self, coordinator: CfaFireForecastCoordinator, district_slug: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, district_slug)
+        self._attr_unique_id = f"cfa_{district_slug}_thunderstorm_asthma"
+        self._attr_name = "Thunderstorm Asthma Risk"
+
+    @property
+    def native_value(self) -> str | None:
+        """Level in lower case, e.g. none, low, moderate, high."""
+        return self._today_value()
+
+    @property
+    def icon(self) -> str:
+        """Icon."""
+        return "mdi:weather-lightning-rainy" if asthma_elevated(self.native_value) else "mdi:lungs"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Attributes."""
+        return {"elevated": asthma_elevated(self.native_value)} | self._health_attrs()
+
+
+class CfaFeedStatusSensor(CfaEntity, SensorEntity):
+    """Health of the data feeds for this district.
+
+    ok:       fresh data from the CFA combined feed
+    degraded: fresh data, but from a fallback feed (VicEmergency or the
+              per-district CFA feeds), or heat/asthma data is missing
+    stale:    the last polls failed; last good data is still shown
+    failed:   no usable data
     """
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(
-        self,
-        coordinator: CfaFireForecastCoordinator,
-        entry: ConfigEntry,
-        district_slug: str,
-    ) -> None:
-        """Initialise the feed status sensor."""
-        super().__init__(coordinator, entry, district_slug)
-        self._attr_unique_id = f"cfa_{self._district_slug}_feed_status"
+    def __init__(self, coordinator: CfaFireForecastCoordinator, district_slug: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, district_slug)
+        self._attr_unique_id = f"cfa_{district_slug}_feed_status"
         self._attr_name = "Feed Status"
 
     @property
+    def available(self) -> bool:
+        """Always available: reporting failure is its job."""
+        return True
+
+    @property
     def native_value(self) -> str:
-        """Return the feed health status."""
-        # No data at all for this district
-        district_data = self._get_district_data()
-        if district_data is None or not district_data.get("forecasts"):
+        """ok / degraded / stale / failed."""
+        district = self._district_data()
+        if not district or not district.get("forecasts") or not super().available:
             return "failed"
-
-        # Check if this specific district was in the failed list
-        if self._district_slug in self.coordinator.failed_districts:
-            return "failed"
-
-        # Running on fallback or some districts had issues
+        if self._is_stale():
+            return "stale"
         if (
-            self.coordinator.fallback_active
-            or self.coordinator.last_source == "individual"
-            or self.coordinator.failed_districts
+            district.get("source") != "combined"
+            or self.coordinator.fallback_active
+            or not district.get("health")
+            or self.coordinator.vicemergency_error
+            or self.coordinator.vicemergency_feed_stale
         ):
             return "degraded"
-
         return "ok"
 
     @property
     def icon(self) -> str:
-        """Return icon reflecting feed health."""
-        state = self.native_value
-        if state == "ok":
-            return "mdi:rss"
-        if state == "degraded":
-            return "mdi:alert-circle-outline"
-        return "mdi:alert-circle"
+        """Icon by state."""
+        return {
+            "ok": "mdi:rss",
+            "degraded": "mdi:alert-circle-outline",
+            "stale": "mdi:clock-alert-outline",
+        }.get(self.native_value, "mdi:alert-circle")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return detailed feed diagnostics."""
+        """Feed diagnostics."""
+        coord = self.coordinator
+        district = self._district_data() or {}
         attrs: dict[str, Any] = {
-            "feed_source": self.coordinator.last_source,
-            "combined_failures": self.coordinator.combined_fail_count,
-            "fallback_active": self.coordinator.fallback_active,
+            "feed_source": district.get("source", coord.last_source),
+            "combined_failures": coord.combined_fail_count,
+            "fallback_active": coord.fallback_active,
+            "consecutive_failures": coord.consecutive_failures,
+            "vicemergency_updated": coord.vicemergency_updated,
+            "vicemergency_feed_stale": coord.vicemergency_feed_stale,
+            "stale_after_minutes": int(coord.stale_after.total_seconds() // 60),
         }
-        if self.coordinator.failed_districts:
-            attrs["failed_districts"] = self.coordinator.failed_districts
-        if self.coordinator.last_error:
-            attrs["last_error"] = self.coordinator.last_error
-        # last_update_success_time was added in HA 2023.x
-        update_time = getattr(
-            self.coordinator, "last_update_success_time", None
-        )
-        if update_time is not None:
-            attrs["last_successful_update"] = update_time.isoformat()
-        return attrs
+        if coord.failed_districts:
+            attrs["failed_districts"] = coord.failed_districts
+        if coord.last_error:
+            attrs["last_error"] = coord.last_error
+        if coord.vicemergency_error:
+            attrs["vicemergency_error"] = coord.vicemergency_error
+        if district.get("pub_date"):
+            attrs["feed_published"] = district["pub_date"]
+        return attrs | self._freshness_attrs()

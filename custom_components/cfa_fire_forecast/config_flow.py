@@ -13,6 +13,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CFA_COMBINED_RSS_URL,
+    VICEMERGENCY_URL,
     CONF_DISTRICT,
     CONF_FORECAST_DAYS,
     CONF_SCAN_INTERVAL,
@@ -21,6 +22,7 @@ from .const import (
     DISTRICTS,
     DOMAIN,
 )
+from .parser import nearest_district
 
 
 class CfaFireForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -41,16 +43,8 @@ class CfaFireForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(f"cfa_{district}")
             self._abort_if_unique_id_configured()
 
-            # Validate connectivity using the combined feed
-            session = async_get_clientsession(self.hass)
-            try:
-                async with session.get(
-                    CFA_COMBINED_RSS_URL,
-                    timeout=aiohttp.ClientTimeout(total=10),
-                ) as resp:
-                    if resp.status != 200:
-                        errors["base"] = "cannot_connect"
-            except Exception:  # noqa: BLE001
+            # Check that at least one data source is reachable
+            if not await self._can_connect():
                 errors["base"] = "cannot_connect"
 
             if not errors:
@@ -59,17 +53,38 @@ class CfaFireForecastConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data={CONF_DISTRICT: district},
                 )
 
+        # Default to the district nearest the Home Assistant home location
+        detected = nearest_district(
+            self.hass.config.latitude, self.hass.config.longitude
+        )
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_DISTRICT, default="central"): vol.In(
+                    vol.Required(CONF_DISTRICT, default=detected or "central"): vol.In(
                         DISTRICTS
                     ),
                 }
             ),
+            description_placeholders={
+                "detected": DISTRICTS[detected] if detected else "none (home is outside Victoria)",
+            },
             errors=errors,
         )
+
+    async def _can_connect(self) -> bool:
+        """True if the CFA or the VicEmergency feed answers."""
+        session = async_get_clientsession(self.hass)
+        for url in (CFA_COMBINED_RSS_URL, VICEMERGENCY_URL):
+            try:
+                async with session.get(
+                    url, timeout=aiohttp.ClientTimeout(total=15)
+                ) as resp:
+                    if resp.status == 200:
+                        return True
+            except (aiohttp.ClientError, TimeoutError):
+                continue
+        return False
 
     @staticmethod
     @callback
