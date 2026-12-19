@@ -193,14 +193,15 @@ class CfaFireForecastCard extends HTMLElement {
         : '<div class="title">' + esc(title) + '</div>';
     }
 
+    var hdUrl = esc(this._districtUrl(this._config.districts[0].slug, this._getEntities(this._config.districts[0].slug)));
     h += '<div class="wrap"><table><thead><tr>';
     if (!single) h += '<th class="dh">District</th>';
     for (var i = 0; i < headers.length; i++) {
       var hd = headers[i];
-      h += '<th class="dayh">'
+      h += '<th class="dayh"><a class="dayl" href="' + hdUrl + '" target="_blank" rel="noopener" title="CFA fire danger ratings \u2014 open the CFA page">'
         + (hd.isToday ? '<b class="tb">TODAY</b>' : '')
         + '<span class="dl">' + hd.label + '</span>'
-        + '<span class="dd">' + hd.date + '</span></th>';
+        + '<span class="dd">' + hd.date + '</span></a></th>';
     }
     h += '</tr></thead><tbody>';
 
@@ -220,7 +221,7 @@ class CfaFireForecastCard extends HTMLElement {
         var tfb = !!(ents && ents[key] && ((ents[key].tfb && ents[key].tfb.state === "Yes") || (ents[key].tfbBin && ents[key].tfbBin.state === "on")));
         var c = RATING_COLOURS[rating];
         h += '<td class="rc">'
-          + '<div class="pill" style="background:' + c.bg + ';color:' + c.text + '">' + esc(c.label || rating) + '</div>'
+          + '<a class="pill" href="' + esc(this._districtUrl(dist.slug, ents)) + '" target="_blank" rel="noopener" title="' + esc(c.label || rating) + ' \u2014 open the CFA fire danger ratings page" style="background:' + c.bg + ';color:' + c.text + '">' + esc(c.label || rating) + '</a>'
           + (tfb ? '<a class="tfb" href="' + TFB_URL + '" target="_blank" rel="noopener" title="Total Fire Ban \u2014 open the CFA page">\uD83D\uDD25 TFB</a>' : '')
           + '</td>';
       }
@@ -330,6 +331,9 @@ class CfaFireForecastCard extends HTMLElement {
         white-space: nowrap;\
       }\
       .dn a { color: inherit; text-decoration: none; }\
+      a.dayl { display: block; color: inherit; text-decoration: none; cursor: pointer; }\
+      a.pill { text-decoration: none; cursor: pointer; }\
+      a.pill:hover, a.dayl:hover .dl { text-decoration: underline; }\
       .dn a:hover { text-decoration: underline; }\
       tr.hr td { padding: 0 6px 6px; text-align: left; }\
       .chip {\
@@ -430,7 +434,7 @@ window.customCards.push({
 });
 
 console.info(
-  "%c CFA-FIRE-FORECAST %c v1.3.1 ",
+  "%c CFA-FIRE-FORECAST %c v1.3.2 ",
   "color:#FFF;background:#002855;padding:2px 5px;border-radius:3px 0 0 3px;font-weight:bold",
   "color:#002855;background:#F5A623;padding:2px 5px;border-radius:0 3px 3px 0;font-weight:bold"
 );
