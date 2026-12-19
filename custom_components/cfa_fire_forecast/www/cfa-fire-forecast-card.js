@@ -39,6 +39,10 @@ const FEED_STATUS_RANK = { ok: 0, degraded: 1, stale: 2, failed: 3 };
 
 const CFA_FDR_URL = "https://www.cfa.vic.gov.au/warnings-and-restrictions/fire-bans-ratings-and-restrictions/total-fire-bans-fire-danger-ratings";
 
+const HEAT_URL = "https://www.health.vic.gov.au/environmental-health/heat-health-alert-status";
+const ASTHMA_URL = "https://www.health.vic.gov.au/environmental-health/epidemic-thunderstorm-asthma-risk-forecast";
+const TFB_URL = "https://www.cfa.vic.gov.au/warnings-restrictions/fire-bans-ratings-and-restrictions/about-total-fire-bans";
+
 function esc(v) {
   return String(v == null ? "" : v).replace(/[&<>"']/g, function(c) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
@@ -131,11 +135,11 @@ class CfaFireForecastCard extends HTMLElement {
     var h = "";
     var heat = ents && ents.heat;
     if (heat && heat.state && !["none", "unknown", "unavailable"].includes(heat.state)) {
-      h += '<span class="chip heat" title="Heat Health Alert for this district today">\uD83C\uDF21\uFE0F ' + esc(heat.state) + '</span>';
+      h += '<a class="chip heat" href="' + HEAT_URL + '" target="_blank" rel="noopener" title="Heat Health Alert for this district today \u2014 open the Department of Health page">\uD83C\uDF21\uFE0F ' + esc(heat.state) + '</a>';
     }
     var asthma = ents && ents.asthma;
     if (asthma && asthma.attributes && asthma.attributes.elevated) {
-      h += '<span class="chip asthma" title="Epidemic thunderstorm asthma forecast for today">Thunderstorm asthma: ' + esc(asthma.state) + '</span>';
+      h += '<a class="chip asthma" href="' + ASTHMA_URL + '" target="_blank" rel="noopener" title="Epidemic thunderstorm asthma forecast for today \u2014 open the Department of Health page">Thunderstorm asthma: ' + esc(asthma.state) + '</a>';
     }
     return h;
   }
@@ -217,7 +221,7 @@ class CfaFireForecastCard extends HTMLElement {
         var c = RATING_COLOURS[rating];
         h += '<td class="rc">'
           + '<div class="pill" style="background:' + c.bg + ';color:' + c.text + '">' + esc(c.label || rating) + '</div>'
-          + (tfb ? '<div class="tfb">\uD83D\uDD25 TFB</div>' : '')
+          + (tfb ? '<a class="tfb" href="' + TFB_URL + '" target="_blank" rel="noopener" title="Total Fire Ban \u2014 open the CFA page">\uD83D\uDD25 TFB</a>' : '')
           + '</td>';
       }
       h += '</tr>';
@@ -335,7 +339,10 @@ class CfaFireForecastCard extends HTMLElement {
         border-radius: 4px;\
         font-size: 10px;\
         font-weight: 600;\
+        text-decoration: none;\
+        cursor: pointer;\
       }\
+      .chip:hover, .tfb:hover { text-decoration: underline; }\
       .chip.heat { background: rgba(229,57,53,.15); color: #B71C1C; }\
       .chip.asthma { background: rgba(171,71,188,.18); color: #6A1B9A; }\
       .rc {\
@@ -367,6 +374,8 @@ class CfaFireForecastCard extends HTMLElement {
         letter-spacing: .5px;\
         padding: 2px 5px;\
         border-radius: 3px;\
+        text-decoration: none;\
+        cursor: pointer;\
         animation: blink 1s ease-in-out infinite;\
         box-shadow: 0 0 6px rgba(183,28,28,.5);\
       }\
@@ -421,7 +430,7 @@ window.customCards.push({
 });
 
 console.info(
-  "%c CFA-FIRE-FORECAST %c v1.3.0 ",
+  "%c CFA-FIRE-FORECAST %c v1.3.1 ",
   "color:#FFF;background:#002855;padding:2px 5px;border-radius:3px 0 0 3px;font-weight:bold",
   "color:#002855;background:#F5A623;padding:2px 5px;border-radius:0 3px 3px 0;font-weight:bold"
 );
